@@ -38,6 +38,7 @@ listeners rather than running everything side by side.
 .
 ├── ansible.cfg              # sane defaults (inventory path, retry files off, ...)
 ├── site.yml                 # top-level playbook
+├── cleanup.yml              # full teardown (see "Tearing everything down")
 ├── requirements.yml         # required Ansible collections
 ├── inventory/hosts.yml      # your cluster's hosts - edit this
 ├── group_vars/all/
@@ -313,6 +314,35 @@ cluster state.
   built from these same entries.
 
 
+## Tearing everything down
+
+`cleanup.yml` removes what this role installed. It refuses to run without a
+confirmation phrase, and **by default it also deletes the live database, the
+etcd data and the local pgBackRest backups - there is no undo.**
+
+```bash
+ansible-playbook cleanup.yml -e cleanup_confirm=yes-tear-it-down
+# keep the data instead:
+#   -e cleanup_wipe_data=false      keep the PostgreSQL and etcd data directories
+#   -e cleanup_wipe_backups=false   keep the local pgBackRest repository
+# only some hosts:  --limit db3
+```
+
+It stops and disables every service and timer (PgCat, HAProxy, PgBouncer,
+keepalived, Patroni, PostgreSQL, etcd, exporters, backup timers), removes the
+configs, units, binaries, generated SSL certificates and pgBackRest SSH keys,
+closes the firewalld ports and undoes the SELinux changes (RedHat family),
+removes the packages the role installed plus the PGDG repository, and drops
+the `etcd`/`pgcat` users. It reads `/etc/postgres-ha-pg-version`, so it finds
+the right PostgreSQL version even though `pg_version` defaults to `auto`.
+
+Left alone on purpose, because other things on the host usually need them:
+firewalld itself, chrony, EPEL/CRB, generic prerequisites (curl, tar, ...),
+`psmisc`, and compiler packages installed for a PgCat source build. An
+off-host pgBackRest repository (S3/Azure/GCS) is not touched either. Kernel
+parameters, transparent huge pages and `ip_nonlocal_bind` keep their runtime
+values until the next reboot; the files that set them at boot are removed.
+
 ## Configuration reference
 
 Full per-component settings tables (Patroni, PostgreSQL, PgBouncer,
@@ -325,39 +355,9 @@ PgCat has its own deep-dive at [docs/PGCAT.md](docs/PGCAT.md).
 ## Before you go to production
 
 See "Known limitations" in `roles/postgres_ha/README.md` - in particular,
-**WAL archiving is enabled via pgBackRest by default** (`archive_command`
-is configured for you), but the SSL certificate is self-signed. Both are
-worth reviewing for a real production deployment.
-
-If something fails during deployment, check
-**[docs/troubleshooting.md](docs/troubleshooting.md)** first - it covers
-real failures this role has hit (HAProxy on EL9, Patroni TLS, pgBackRest
-lock conflicts and SSH between nodes, SELinux, PgBouncer auth) and exactly
-what the role now does about each one.
-
-## Tearing everything down
-
-`cleanup.yml` completely reverses `site.yml` - stops and removes every
-service, package, and config file this role installed, and (by default)
-destroys the live database, etcd data, and pgBackRest backups too. There
-is no undo. It never runs as a side effect of anything else, and refuses
-to run at all without an explicit confirmation:
-
-```bash
-ansible-playbook cleanup.yml -e cleanup_confirm=yes-tear-it-down
-```
-
-To tear down services/packages but keep the data or backups on a given
-run, opt back out explicitly:
-
-```bash
-ansible-playbook cleanup.yml -e cleanup_confirm=yes-tear-it-down \
-                              -e cleanup_wipe_data=false \
-                              -e cleanup_wipe_backups=false
-```
-
-After a full teardown, `ansible-playbook site.yml` on the same inventory
-starts a completely fresh deployment.
+**WAL archiving is enabled via pgBackRest** by default (`archive_command` configured). SSL
+certificate is self-signed. Both need real configuration for a
+production deployment.
 
 ## License
 

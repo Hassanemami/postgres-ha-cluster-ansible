@@ -132,6 +132,19 @@
   when: is_cluster
   tags: [backup, pgbackrest]
 
+- name: Create the pg_rewind role
+  ansible.builtin.import_tasks: pg_rewind_user.yml
+  when: is_cluster
+  tags: [patroni, security]
+
+- name: Push dynamic configuration changes into the running cluster
+  # Must run after the rewind role exists and after pgBackRest's
+  # archive_command is wired up, since it re-pushes bootstrap.dcs.postgresql
+  # (including archive_command) on every run.
+  ansible.builtin.import_tasks: patroni_dcs_sync.yml
+  when: is_cluster
+  tags: [patroni]
+
 # ============================================================================
 # Shared by both paths: app provisioning, pooling/routing, backups, monitoring
 # ============================================================================

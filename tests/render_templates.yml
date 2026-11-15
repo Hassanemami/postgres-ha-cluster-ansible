@@ -79,6 +79,7 @@
         # over play vars, so set them again here.
         vault_postgres_superuser_password: "render-test"
         vault_postgres_replicator_password: "render-test"
+        vault_postgres_rewind_password: "render-test"
         vault_pgbouncer_password: "render-test"
         vault_patroni_restapi_password: "render-test"
         vault_etcd_password: "render-test"

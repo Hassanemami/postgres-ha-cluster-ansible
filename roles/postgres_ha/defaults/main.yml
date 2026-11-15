@@ -426,6 +426,12 @@ postgres_users: []
 # ============================================================================
 vault_postgres_superuser_password: "CHANGE_ME"
 vault_postgres_replicator_password: "CHANGE_ME"
+# Used only by tasks/pg_rewind_user.yml (cluster mode). Deliberately its own
+# credential, not a reuse of the superuser password - this role is created
+# as an unprivileged, function-scoped grant specifically for pg_rewind, and
+# reusing the superuser password here would make a MITM/log-leak of this
+# narrow-purpose login just as bad as leaking the real superuser password.
+vault_postgres_rewind_password: "CHANGE_ME"
 vault_pgbouncer_password: "CHANGE_ME"
 vault_patroni_restapi_password: "CHANGE_ME"
 vault_etcd_password: "CHANGE_ME"

@@ -1,20 +1,15 @@
 ---
-# ============================================================================
-# TEARDOWN - reverses everything this role installs.
-# ============================================================================
-# This file is only ever imported by cleanup.yml at the repo root, never by
-# tasks/main.yml - a normal `ansible-playbook site.yml` run can NEVER
-# trigger it. It is deliberately gated behind two separate confirmations
-# (see cleanup.yml) because the second one can destroy the only copy of
-# your data.
+# Full teardown, run through the top-level cleanup.yml (which refuses to
+# start without -e cleanup_confirm=yes-tear-it-down). Everything here is
+# written so it also works on a half-installed or half-removed host: missing
+# units, files, users and packages are skipped, never errors.
 #
-# Philosophy: stop and remove services/packages/configs unconditionally
-# (that part is always safe and always reversible by re-running site.yml);
-# only touch actual data (PGDATA, etcd's data dir, pgBackRest's repo) when
-# the person running this has explicitly said, twice, that they mean it.
-# Every removal task tolerates "it was never installed" - this must be
-# safe to run against a single_node box, a haproxy cluster, a pgcat
-# cluster, or a half-finished deployment that failed partway through.
+# cleanup_wipe_data    (default true)  PostgreSQL + etcd data directories
+# cleanup_wipe_backups (default true)  local pgBackRest repository and spool
+#
+# Not removed, because other things on a host usually rely on them:
+# firewalld itself, chrony, EPEL/CRB, generic prerequisites (curl, tar, ...),
+# psmisc and the compiler packages installed for a PgCat source build.
 
 - name: Load OS-family specific variables
   ansible.builtin.include_vars: "{{ ansible_os_family }}.yml"
@@ -25,17 +20,46 @@
   register: cleanup_pg_version_marker
 
 - name: Read the pinned PostgreSQL major version
-  # Package names embed pg_version (postgresql-18 vs postgresql-auto), so
-  # without this, a pg_version left at its "auto" default would make every
-  # postgres package-removal task silently miss the actually-installed
-  # version entirely.
-  ansible.builtin.set_fact:
-    pg_version: "{{ (lookup('file', '/etc/postgres-ha-pg-version')) | trim }}"
+  # slurp, not lookup('file'): lookups run on the control node, and the
+  # marker is on the target host.
+  ansible.builtin.slurp:
+    src: /etc/postgres-ha-pg-version
+  register: cleanup_pg_version_content
   when: cleanup_pg_version_marker.stat.exists
 
-# --- stop everything first, in roughly reverse dependency order -----------
+- name: Use it instead of the "auto" placeholder
+  # pg_version defaults to "auto", which would make every version-qualified
+  # path below ("/var/lib/pgsql/auto/data") wrong.
+  ansible.builtin.set_fact:
+    pg_version: "{{ cleanup_pg_version_content.content | b64decode | trim }}"
+  when: cleanup_pg_version_marker.stat.exists
 
-- name: Stop and disable every service this role may have created
+- name: Record what is installed before anything is removed
+  ansible.builtin.package_facts:
+    manager: auto
+
+- name: Look up the postgres user's home directory
+  ansible.builtin.getent:
+    database: passwd
+    key: postgres
+  register: cleanup_postgres_passwd
+  failed_when: false
+
+- name: Remember the postgres home directory
+  ansible.builtin.set_fact:
+    cleanup_postgres_home: "{{ cleanup_postgres_passwd.ansible_facts.getent_passwd['postgres'][4] }}"
+  when:
+    - cleanup_postgres_passwd.ansible_facts is defined
+    - "'postgres' in cleanup_postgres_passwd.ansible_facts.getent_passwd | default({})"
+
+- name: Check whether PgCat was built from source on this host
+  ansible.builtin.stat:
+    path: /usr/local/src/pgcat
+  register: cleanup_pgcat_source
+
+# --- Stop everything, edge first, database last ------------------------------
+
+- name: Stop and disable every service and timer this role installed
   ansible.builtin.systemd:
     name: "{{ item }}"
     state: stopped
@@ -43,251 +67,347 @@
   loop:
     - postgres_exporter
     - keepalived
-    - pgcat
     - pgcat-sync-topology.timer
     - pgcat-sync-topology.service
+    - pgcat
     - haproxy
     - pgbouncer
-    - patroni
-    - "postgresql@{{ pg_version | default('16') }}-main"   # Debian packaged cluster, if single_node ever enabled it
-    - "postgresql-{{ pg_version | default('16') }}"        # RedHat packaged service, same reason
-    - postgresql                                            # generic/masked unit
-    - etcd
-    - etcd-defrag.timer
-    - etcd-defrag.service
     - pgbackrest-full.timer
     - pgbackrest-diff.timer
     - pgbackrest-full.service
     - pgbackrest-diff.service
+    - etcd-defrag.timer
+    - etcd-defrag.service
+    - patroni
+    - "{{ __pg_packaged_service }}"
+    - "{{ __pg_generic_service }}"
+    - etcd
     - disable-thp
-    - firewalld
+  # A unit that was never installed is the normal case for most of these
+  # (single_node has no etcd, pgcat mode has no haproxy, ...).
   failed_when: false
 
-# --- application layer -----------------------------------------------------
-
-- name: Remove PgCat
-  block:
-    - name: Remove the PgCat binary and source checkout
-      ansible.builtin.file:
-        path: "{{ item }}"
-        state: absent
-      loop:
-        - /usr/local/bin/pgcat
-        - /usr/local/bin/pgcat-sync-topology.py
-        - /usr/local/src/pgcat
-        - /etc/pgcat
-        - /var/log/pgcat
-        - /etc/systemd/system/pgcat.service
-        - /etc/systemd/system/pgcat-sync-topology.service
-        - /etc/systemd/system/pgcat-sync-topology.timer
-
-    - name: Remove the pgcat system user
-      ansible.builtin.user:
-        name: pgcat
-        state: absent
-        remove: true
-      failed_when: false
-
-- name: Remove HAProxy config (package removed below)
-  ansible.builtin.file:
-    path: /etc/haproxy/haproxy.cfg
-    state: absent
-
-- name: Remove PgBouncer config
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "{{ pgbouncer_conf_dir }}/pgbouncer.ini"
-    - /etc/pgbouncer/userlist.txt
-
-# --- database / HA control-plane layer -------------------------------------
-
-- name: Remove Patroni config and systemd drop-in
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "{{ patroni_config_dir }}"
-    - /etc/systemd/system/patroni.service.d
-
-- name: Remove the PostgreSQL version marker
-  ansible.builtin.file:
-    path: /etc/postgres-ha-pg-version
-    state: absent
-
-- name: Remove etcd binaries and config (data dir handled separately below)
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /usr/local/bin/etcd
-    - /usr/local/bin/etcdctl
-    - /usr/local/bin/etcdutl
-    - /usr/local/bin/etcd-defrag.sh
-    - "{{ etcd_config_dir }}"
-    - /etc/systemd/system/etcd.service
-    - /etc/systemd/system/etcd-defrag.service
-    - /etc/systemd/system/etcd-defrag.timer
-
-- name: Remove the etcd system user
-  ansible.builtin.user:
-    name: "{{ etcd_user }}"
-    state: absent
-    remove: true
+- name: Make sure no postgres process is left before files are deleted
+  # Patroni normally takes PostgreSQL down with it. This is the backstop:
+  # ask nicely for 30 seconds, then force.
+  ansible.builtin.shell: |
+    pkill -TERM -u postgres -x postgres || exit 0
+    for _ in $(seq 30); do
+      pgrep -u postgres -x postgres >/dev/null || exit 0
+      sleep 1
+    done
+    pkill -KILL -u postgres -x postgres || true
+  args:
+    executable: /bin/bash
+  changed_when: false
   failed_when: false
 
-# --- pgBackRest, SSL, keepalived, watchdog, monitoring ----------------------
+# --- Firewall and SELinux ----------------------------------------------------
 
-- name: Remove pgBackRest config and scheduling (repo/backups handled separately below)
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/pgbackrest
-    - /etc/logrotate.d/pgbackrest
-    - /usr/local/bin/pgbackrest-backup.sh
-    - /etc/systemd/system/pgbackrest-full.service
-    - /etc/systemd/system/pgbackrest-diff.service
-    - /etc/systemd/system/pgbackrest-full.timer
-    - /etc/systemd/system/pgbackrest-diff.timer
+- name: Gather service state to see whether firewalld is running
+  ansible.builtin.service_facts:
+  when: ansible_os_family == 'RedHat'
 
-- name: Remove the postgres user's pgBackRest SSH key material
-  # This role generated this key solely for cross-node pgBackRest access
-  # (pgbackrest_cluster_aware: true). If you also use this key for
-  # anything else, back it up before running cleanup.
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "~postgres/.ssh/id_ed25519"
-    - "~postgres/.ssh/id_ed25519.pub"
-    - "~postgres/.ssh/known_hosts"
-    - "~postgres/.ssh/config"
-  failed_when: false
-
-- name: Remove generated SSL certificates
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/patroni/ssl
-  failed_when: false
-
-- name: Remove keepalived config
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/keepalived/keepalived.conf
-    - /etc/keepalived/check_haproxy.sh
-
-- name: Remove watchdog udev rule
-  ansible.builtin.file:
-    path: /etc/udev/rules.d/61-watchdog.rules
-    state: absent
-
-- name: Remove monitoring exporter
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /usr/local/bin/postgres_exporter
-    - /etc/default/postgres_exporter
-    - /etc/systemd/system/postgres_exporter.service
-
-- name: Remove host tuning
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - /etc/sysctl.d/30-postgresql.conf
-    - /etc/systemd/system/disable-thp.service
-    - /etc/modules-load.d/softdog.conf
-
-- name: Reload systemd after removing units
-  ansible.builtin.systemd:
-    daemon_reload: true
-
-# --- firewalld: close the ports this role opened (RedHat only) -------------
-
-- name: Close firewalld ports this role opened
+- name: Close the ports this role opened in firewalld
   ansible.posix.firewalld:
     port: "{{ item }}/tcp"
     permanent: true
     immediate: true
     state: disabled
-  loop:
-    - "{{ etcd_client_port }}"
-    - "{{ etcd_peer_port }}"
-    - "{{ etcd_metrics_port }}"
-    - "{{ patroni_api_port }}"
-    - "{{ postgresql_port }}"
-    - "{{ pgbouncer_port }}"
-    - "{{ haproxy_stats_port }}"
-    - "{{ haproxy_primary_port }}"
-    - "{{ haproxy_replicas_port }}"
-    - "{{ haproxy_replicas_sync_port }}"
-    - "{{ haproxy_replicas_async_port }}"
-    - "{{ postgres_exporter_port }}"
-    - "{{ pgcat_port }}"
-  when: ansible_os_family == 'RedHat'
+  loop: >-
+    {{
+      [postgresql_port, pgbouncer_port, etcd_client_port, etcd_peer_port,
+       etcd_metrics_port, patroni_api_port, haproxy_stats_port,
+       haproxy_primary_port, haproxy_replicas_port, haproxy_replicas_sync_port,
+       haproxy_replicas_async_port, pgcat_port, pgcat_prometheus_port,
+       postgres_exporter_port, node_exporter_port] | unique | map('string') | list
+    }}
+  when:
+    - ansible_os_family == 'RedHat'
+    - manage_firewall | bool
+    - ansible_facts.services['firewalld.service'].state | default('') == 'running'
   failed_when: false
 
-# --- packages ----------------------------------------------------------------
-
-- name: Remove installed packages (config/data left in place - see below)
-  ansible.builtin.package:
-    name: "{{ item }}"
-    state: absent
-  loop: "{{ __postgres_packages + __patroni_packages + __pgbouncer_packages
-            + __haproxy_packages + __pgbackrest_packages + __keepalived_packages }}"
+- name: Remove the VRRP rule keepalived needed
+  ansible.posix.firewalld:
+    rich_rule: "rule protocol value=\"vrrp\" accept"
+    permanent: true
+    immediate: true
+    state: disabled
+  when:
+    - ansible_os_family == 'RedHat'
+    - manage_firewall | bool
+    - ansible_facts.services['firewalld.service'].state | default('') == 'running'
   failed_when: false
 
-# --- DATA - only if explicitly requested ------------------------------------
+- name: Undo the SELinux changes this role made
+  when:
+    - ansible_os_family == 'RedHat'
+    - manage_selinux | bool
+    - ansible_facts.selinux.status | default('disabled') == 'enabled'
+  block:
+    - name: Reset the haproxy_connect_any boolean
+      ansible.posix.seboolean:
+        name: haproxy_connect_any
+        state: false
+        persistent: true
+      failed_when: false
 
-- name: Destroy PostgreSQL and etcd data directories
+    - name: Remove the data directory file-context rule
+      community.general.sefcontext:
+        target: "{{ pg_data_dir }}(/.*)?"
+        setype: postgresql_db_t
+        state: absent
+      when: pg_version != 'auto'
+      failed_when: false
+
+# --- pgBackRest SSH key material ---------------------------------------------
+
+- name: Remove the pgBackRest SSH keys and the keys authorized by them
+  when: cleanup_postgres_home is defined
+  block:
+    - name: Delete the generated key pair, known_hosts and ssh config
+      ansible.builtin.file:
+        path: "{{ cleanup_postgres_home }}/.ssh/{{ item }}"
+        state: absent
+      loop:
+        - id_ed25519
+        - id_ed25519.pub
+        - known_hosts
+        - config
+
+    - name: Remove the public keys of the other nodes from authorized_keys
+      ansible.builtin.lineinfile:
+        path: "{{ cleanup_postgres_home }}/.ssh/authorized_keys"
+        regexp: ' pgbackrest@'
+        state: absent
+
+# --- Files, units, binaries ---------------------------------------------------
+
+- name: Remove configuration, units, scripts and binaries
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop:
-    - "{{ pg_data_dir }}"
-    - "{{ etcd_data_dir }}"
-  when: cleanup_wipe_data | bool
+    # systemd units and drop-ins
+    - /etc/systemd/system/etcd.service
+    - /etc/systemd/system/etcd-defrag.service
+    - /etc/systemd/system/etcd-defrag.timer
+    - /etc/systemd/system/pgcat.service
+    - /etc/systemd/system/pgcat-sync-topology.service
+    - /etc/systemd/system/pgcat-sync-topology.timer
+    - /etc/systemd/system/postgres_exporter.service
+    - /etc/systemd/system/pgbackrest-full.service
+    - /etc/systemd/system/pgbackrest-full.timer
+    - /etc/systemd/system/pgbackrest-diff.service
+    - /etc/systemd/system/pgbackrest-diff.timer
+    - /etc/systemd/system/disable-thp.service
+    - /etc/systemd/system/patroni.service.d
+    - /etc/systemd/system/haproxy.service.d
+    # binaries and scripts installed outside the package manager
+    - /usr/local/bin/etcd
+    - /usr/local/bin/etcdctl
+    - /usr/local/bin/etcdutl
+    - /usr/local/bin/etcd-defrag.sh
+    - /usr/local/bin/pgcat
+    - /usr/local/bin/pgcat-sync-topology.py
+    - /usr/local/bin/pgbackrest-backup.sh
+    - /usr/local/bin/postgres_exporter
+    - /usr/local/src/pgcat
+    # configuration and runtime state
+    - "{{ patroni_config_dir }}"
+    - "{{ etcd_config_dir }}"
+    - "{{ pgbouncer_conf_dir }}"
+    - /var/log/pgbouncer
+    - /var/run/pgbouncer
+    - /etc/haproxy
+    - /run/haproxy
+    - /etc/keepalived
+    - /etc/pgcat
+    - /var/log/pgcat
+    - /etc/pgbackrest
+    - /etc/tmpfiles.d/pgbackrest.conf
+    - /etc/logrotate.d/pgbackrest
+    - "{{ pgbackrest_log_path }}"
+    - "{{ pgbackrest_lock_path }}"
+    - /tmp/pgbackrest
+    - /etc/default/postgres_exporter
+    - "{{ pg_ssl_self_signed_dir }}"
+    - /etc/postgres-ha-pg-version
+    # host tuning
+    - /etc/sysctl.d/30-postgresql.conf
+    - /etc/udev/rules.d/61-watchdog.rules
+    - /etc/modules-load.d/softdog.conf
+    - /etc/postgresql
 
-- name: Report that data directories were left in place
+- name: Remove the postgres limits this role added to limits.conf
+  ansible.builtin.lineinfile:
+    path: /etc/security/limits.conf
+    regexp: '^postgres\s+(soft|hard)\s+(nofile|nproc)\s'
+    state: absent
+
+- name: Unload the softdog kernel module
+  community.general.modprobe:
+    name: softdog
+    state: absent
+  failed_when: false
+
+- name: Remove the Rust toolchain installed for the PgCat source build
+  when:
+    - cleanup_pgcat_source.stat.exists
+    - cleanup_remove_rust_toolchain | default(true) | bool
+  block:
+    - name: Delete rustup and cargo
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - /root/.cargo
+        - /root/.rustup
+
+    - name: Remove the cargo environment line rustup added to root's shell profiles
+      ansible.builtin.lineinfile:
+        path: "{{ item }}"
+        regexp: '\.cargo/env'
+        state: absent
+      loop:
+        - /root/.profile
+        - /root/.bashrc
+        - /root/.bash_profile
+
+- name: Remove the system users this role created
+  ansible.builtin.user:
+    name: "{{ item }}"
+    state: absent
+  loop:
+    - etcd
+    - pgcat
+
+- name: Remove the PgCat binary cache on the control node
+  ansible.builtin.file:
+    path: "{{ pgcat_fetch_dir }}"
+    state: absent
+  delegate_to: localhost
+  become: false
+  run_once: true
+
+# --- Packages and repositories -----------------------------------------------
+
+- name: Work out which of the role's packages are actually installed
+  # Matched against what is installed rather than built from pg_version, so
+  # it still works when the version marker is gone.
+  ansible.builtin.set_fact:
+    cleanup_packages: >-
+      {{
+        (__patroni_packages + __pgbouncer_packages + __haproxy_packages
+         + __pgbackrest_packages + (__keepalived_packages | difference(['psmisc']))
+         + (ansible_facts.packages.keys() | list
+            | select('match', cleanup_pg_package_regex[ansible_os_family]) | list))
+        | unique
+        | select('in', ansible_facts.packages.keys() | list)
+        | list
+      }}
+  vars:
+    cleanup_pg_package_regex:
+      Debian: '^postgresql(-contrib|-client)?-[0-9]+$|^postgresql-(client-)?common$'
+      RedHat: '^postgresql[0-9]+'
+
+- name: Show the packages that will be removed
   ansible.builtin.debug:
-    msg: >-
-      Left in place (cleanup_wipe_data is false): {{ pg_data_dir }} and
-      {{ etcd_data_dir }}. Delete them by hand once you're sure you don't
-      need them, or re-run with -e cleanup_wipe_data=true.
-  when: not (cleanup_wipe_data | bool)
+    var: cleanup_packages
 
-# --- BACKUPS - only if explicitly requested, separately from data ----------
+- name: Remove the packages (Debian family)
+  ansible.builtin.apt:
+    name: "{{ cleanup_packages }}"
+    state: absent
+    purge: true
+  when:
+    - ansible_os_family == 'Debian'
+    - cleanup_packages | length > 0
 
-- name: Destroy the pgBackRest repo (backups)
+- name: Remove the packages (RedHat family)
+  ansible.builtin.dnf:
+    name: "{{ cleanup_packages }}"
+    state: absent
+  when:
+    - ansible_os_family == 'RedHat'
+    - cleanup_packages | length > 0
+
+# --- Data (opt-out) -----------------------------------------------------------
+
+- name: Delete the database and etcd data
+  when: cleanup_wipe_data | bool
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: absent
+  loop: >-
+    {{
+      [etcd_data_dir]
+      + ([pg_data_dir] if pg_version != 'auto' else [])
+      + (['/var/lib/pgsql'] if ansible_os_family == 'RedHat'
+         else ['/data/postgresql', '/var/lib/postgresql', '/var/log/postgresql'])
+    }}
+
+- name: Delete the local pgBackRest repository and spool
+  when:
+    - cleanup_wipe_backups | bool
+    - pgbackrest_repo_type == 'posix'
   ansible.builtin.file:
     path: "{{ item }}"
     state: absent
   loop:
     - "{{ pgbackrest_repo_path }}"
     - "{{ pgbackrest_spool_path }}"
-    - "{{ pgbackrest_log_path }}"
-    - "{{ pgbackrest_lock_path }}"
-  when: cleanup_wipe_backups | bool
 
-- name: Report that backups were left in place
+- name: Warn that an off-host pgBackRest repository is not touched
   ansible.builtin.debug:
     msg: >-
-      Left in place (cleanup_wipe_backups is false): {{ pgbackrest_repo_path }}.
-      This is your last recovery option if cleanup_wipe_data destroyed the
-      live database - don't delete it until you're certain you won't need
-      it. Re-run with -e cleanup_wipe_backups=true when you are.
-  when: not (cleanup_wipe_backups | bool)
+      pgbackrest_repo_type is {{ pgbackrest_repo_type }}: the backups live
+      outside this host and were left alone. Delete that bucket/container
+      yourself if you want them gone.
+  when:
+    - cleanup_wipe_backups | bool
+    - pgbackrest_repo_type != 'posix'
 
-- name: Final report
+# --- Repositories last, so a repo problem can never block the data teardown ---
+
+- name: Remove the PGDG apt repository
+  ansible.builtin.deb822_repository:
+    name: pgdg
+    state: absent
+    install_python_debian: true
+  when: ansible_os_family == 'Debian'
+
+- name: Refresh the apt cache after dropping the PGDG repository
+  ansible.builtin.apt:
+    update_cache: true
+  when: ansible_os_family == 'Debian'
+
+- name: Remove the PGDG yum repository package
+  ansible.builtin.dnf:
+    name: pgdg-redhat-repo
+    state: absent
+  when:
+    - ansible_os_family == 'RedHat'
+    - "'pgdg-redhat-repo' in ansible_facts.packages"
+
+- name: Give the distribution's own postgresql module stream back
+  # The role disables it on EL8/EL9 so PGDG packages win.
+  ansible.builtin.command: dnf -qy module reset postgresql
+  changed_when: false
+  failed_when: false
+  when:
+    - ansible_os_family == 'RedHat'
+    - ansible_distribution_major_version | int < 10
+
+- name: Reload systemd now that the unit files are gone
+  ansible.builtin.systemd:
+    daemon_reload: true
+
+- name: Remind about state only a reboot clears
   ansible.builtin.debug:
-    msg:
-      - "Cleanup finished on {{ inventory_hostname }}."
-      - "Data wiped: {{ cleanup_wipe_data | bool }}   Backups wiped: {{ cleanup_wipe_backups | bool }}"
-      - "Re-running site.yml on this host now starts a completely fresh deployment."
+    msg: >-
+      Done on {{ inventory_hostname }}. Kernel parameters, transparent huge
+      pages and net.ipv4.ip_nonlocal_bind keep their current runtime values
+      until the host is rebooted; the files that set them at boot are gone.
+  run_once: true

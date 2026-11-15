@@ -53,9 +53,3 @@
     name: pgcat
     state: restarted
   failed_when: false
-
-- name: Restart pgcat-sync
-  ansible.builtin.systemd:
-    name: pgcat-sync
-    state: restarted
-  failed_when: false

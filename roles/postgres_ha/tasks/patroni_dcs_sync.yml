@@ -1,0 +1,41 @@
+---
+# Patroni's "dynamic configuration" (patroni_ttl, synchronous_mode, every
+# postgresql.parameters value, pg_hba, ...) is written to etcd exactly once,
+# at first bootstrap. After that, etcd - not config.yml on disk - is
+# authoritative, and a plain `ansible-playbook` re-run that changes one of
+# these group_vars will rewrite config.yml and restart Patroni, but the
+# running cluster keeps using whatever is still in etcd. Operators would
+# normally have to notice this and run `patronictl edit-config` by hand.
+#
+# This task closes that gap: it renders the exact same
+# templates/_patroni_dcs.yml.j2 used at bootstrap (so the two can never
+# drift apart) and PATCHes it straight into Patroni's own REST API, which
+# merges it into the live dynamic configuration. Patroni no-ops a PATCH
+# that changes nothing, so this is safe to run on every single play - it's
+# what actually makes "change a value in group_vars and re-run the
+# playbook" work for this whole class of settings. See docs/PATRONI.md.
+
+- name: Push dynamic configuration changes into the running cluster
+  when:
+    - is_cluster
+    - inventory_hostname == patroni_leader | default('')
+  block:
+    - name: Render the dynamic configuration Patroni should be running with
+      ansible.builtin.set_fact:
+        __patroni_dcs_desired: "{{ lookup('template', '_patroni_dcs.yml.j2') | from_yaml }}"
+
+    - name: Patch it into Patroni's REST API on the leader
+      ansible.builtin.uri:
+        url: "http://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/config"
+        method: PATCH
+        body_format: json
+        body: "{{ __patroni_dcs_desired }}"
+        status_code: [200]
+        force_basic_auth: "{{ patroni_restapi_auth_enabled }}"
+        url_username: "{{ patroni_restapi_username if patroni_restapi_auth_enabled else omit }}"
+        url_password: "{{ vault_patroni_restapi_password if patroni_restapi_auth_enabled else omit }}"
+        validate_certs: "{{ not patroni_restapi_tls_enabled or patroni_restapi_cafile | length > 0 }}"
+      register: __patroni_dcs_patch
+      retries: 5
+      delay: 5
+      until: __patroni_dcs_patch.status | default(0) == 200

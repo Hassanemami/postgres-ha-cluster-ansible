@@ -50,7 +50,6 @@ __keepalived_packages:
   - keepalived
   - psmisc
 
-
 __pgcat_build_deps:
   - gcc
   - gcc-c++

@@ -14,6 +14,9 @@
 # --- PostgreSQL ---
 vault_postgres_superuser_password: "CHANGE_ME"
 vault_postgres_replicator_password: "CHANGE_ME"
+# Only used in cluster mode, by the rewind_user role pg_rewind authenticates
+# as. Keep it distinct from the superuser password above.
+vault_postgres_rewind_password: "CHANGE_ME"
 vault_pgbouncer_password: "CHANGE_ME"
 
 # --- Patroni REST API ---
@@ -36,6 +39,3 @@ vault_pgcat_admin_password: "CHANGE_ME"
 
 # --- Application users (only needed if you use postgres_users above) ---
 # vault_app_user_password: "CHANGE_ME"
-
-# --- PgCat admin console (only needed if pgcat_enabled: true) ---
-vault_pgcat_admin_password: "CHANGE_ME"

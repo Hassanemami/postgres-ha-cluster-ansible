@@ -1,0 +1,44 @@
+---
+# config.yml.j2 tells Patroni to authenticate pg_rewind as "rewind_user"
+# (postgresql.authentication.rewind), but Patroni's own bootstrap only ever
+# creates "postgres" (superuser) and "replicator" automatically - it does
+# not create arbitrary roles referenced elsewhere in its config. Without
+# this task, rewind_user never exists, and pg_rewind fails to authenticate
+# the first time it's actually needed: right after a failover, when a
+# demoted former primary has to rewind against the new leader. Because
+# remove_data_directory_on_rewind_failure is false, the node doesn't lose
+# data, but it does get stuck needing manual intervention - at exactly the
+# moment this project is meant to handle automatically.
+#
+# Per PostgreSQL's own pg_rewind docs, a non-superuser role on PostgreSQL 11+
+# needs LOGIN plus EXECUTE on four specific functions - no superuser
+# privilege required. Runs once, on the leader, right after Patroni is
+# confirmed up (same point app_provisioning.yml runs at).
+
+- name: Create the pg_rewind role
+  when:
+    - is_cluster
+    - inventory_hostname == patroni_leader | default('')
+  become: true
+  become_user: postgres
+  block:
+    - name: Create rewind_user role
+      community.postgresql.postgresql_user:
+        name: rewind_user
+        password: "{{ vault_postgres_rewind_password }}"
+        role_attr_flags: LOGIN
+        encrypted: true
+        state: present
+      no_log: true
+
+    - name: Grant rewind_user the privileges pg_rewind needs (PostgreSQL 11+, no superuser)
+      community.postgresql.postgresql_query:
+        db: postgres
+        query: "GRANT EXECUTE ON function pg_catalog.{{ item }} TO rewind_user"
+      loop:
+        - "pg_ls_dir(text, boolean, boolean)"
+        - "pg_stat_file(text, boolean)"
+        - "pg_read_binary_file(text)"
+        - "pg_read_binary_file(text, bigint, bigint, boolean)"
+      loop_control:
+        label: "{{ item }}"
