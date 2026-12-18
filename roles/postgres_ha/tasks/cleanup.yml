@@ -115,14 +115,22 @@
     permanent: true
     immediate: true
     state: disabled
-  loop: >-
-    {{
-      [postgresql_port, pgbouncer_port, etcd_client_port, etcd_peer_port,
-       etcd_metrics_port, patroni_api_port, haproxy_stats_port,
-       haproxy_primary_port, haproxy_replicas_port, haproxy_replicas_sync_port,
-       haproxy_replicas_async_port, pgcat_port, pgcat_prometheus_port,
-       postgres_exporter_port, node_exporter_port] | unique | map('string') | list
-    }}
+  loop:
+    - "{{ postgresql_port }}"
+    - "{{ pgbouncer_port }}"
+    - "{{ etcd_client_port }}"
+    - "{{ etcd_peer_port }}"
+    - "{{ etcd_metrics_port }}"
+    - "{{ patroni_api_port }}"
+    - "{{ haproxy_stats_port }}"
+    - "{{ haproxy_primary_port }}"
+    - "{{ haproxy_replicas_port }}"
+    - "{{ haproxy_replicas_sync_port }}"
+    - "{{ haproxy_replicas_async_port }}"
+    - "{{ pgcat_port }}"
+    - "{{ pgcat_prometheus_port }}"
+    - "{{ postgres_exporter_port }}"
+    - "{{ node_exporter_port }}"
   when:
     - ansible_os_family == 'RedHat'
     - manage_firewall | bool
@@ -375,17 +383,26 @@
 
 # --- Repositories last, so a repo problem can never block the data teardown ---
 
-- name: Remove the PGDG apt repository
-  ansible.builtin.deb822_repository:
-    name: pgdg
+# deb822_repository(state=absent) also unlinks pgdg.asc and pgdg.gpg,
+# even if the caller supplied a pre-existing key at one of these paths.
+- name: Remove the PGDG apt source and downloaded signing keys
+  ansible.builtin.file:
+    path: "{{ item }}"
     state: absent
-    install_python_debian: true
-  when: ansible_os_family == 'Debian'
+  loop:
+    - /etc/apt/sources.list.d/pgdg.sources
+    - /etc/apt/keyrings/pgdg.asc
+    - /etc/apt/keyrings/pgdg.gpg
+  when:
+    - ansible_os_family == 'Debian'
+    - item.endswith('.sources') or pgdg_apt_key_url is match('^https?://')
+  register: removed_pgdg
 
 - name: Refresh the apt cache after dropping the PGDG repository
   ansible.builtin.apt:
     update_cache: true
-  when: ansible_os_family == 'Debian'
+    lock_timeout: 300
+  when: ansible_os_family == 'Debian' and removed_pgdg.changed
 
 - name: Remove the PGDG yum repository package
   ansible.builtin.dnf:

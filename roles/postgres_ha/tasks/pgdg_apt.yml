@@ -1,0 +1,20 @@
+---
+- name: Add the PGDG apt repository (Debian family)
+  when: ansible_os_family == 'Debian'
+  block:
+    - name: Add PostgreSQL apt repository (fetches and manages the signing key itself)
+      ansible.builtin.deb822_repository:
+        name: pgdg
+        types: deb
+        uris: "{{ pgdg_apt_uri }}"
+        suites: "{{ ansible_distribution_release }}-pgdg"
+        components: main
+        signed_by: "{{ pgdg_apt_key_url }}"
+        state: present
+      retries: 3
+      delay: 5
+
+    - name: Update apt cache after adding the PGDG repository
+      ansible.builtin.apt:
+        update_cache: true
+        lock_timeout: 300

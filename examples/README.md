@@ -13,7 +13,11 @@ or a test shell after creating the database, user and table.
 
 ## Prepare a test database
 
-Set `DB_HOST` to the VIP or a node address. Set `DB_NAME`, `DB_USER` and
+For a cluster, set `DB_HOST` to the [Keepalived VIP](../docs/keepalived.md)
+when enabled, or to a node address. For a single node, use its address
+and connect directly on `5432` or through PgBouncer on `6432`.
+Allow the client CIDR in `pg_hba_extra_networks` for direct remote access.
+Set `DB_NAME`, `DB_USER` and
 `DB_PASSWORD` through your environment or secret manager. The sample names
 are `app` and `app_user`. For PgCat, declare the database and user in
 `postgres_databases` and `postgres_users` before deployment.
@@ -62,3 +66,21 @@ when all standbys are quorum members.
 PgCat can send standalone reads to replicas. The Python example uses
 autocommit for the list query and an explicit transaction for the
 read immediately after a write. Replication lag can affect the list.
+
+## Check writes after a VIP move
+
+Open a new connection to the same VIP on port `5000` for HAProxy or
+`6433` for PgCat. Use an application role with permission to create
+temporary tables. Run this transaction before and after the move.
+
+```sql
+BEGIN;
+CREATE TEMP TABLE routing_check (id integer);
+INSERT INTO routing_check VALUES (1);
+SELECT pg_is_in_recovery(), count(*) FROM routing_check;
+ROLLBACK;
+```
+
+Expect `false` and one row counted. The rollback removes the temporary
+table. Existing TCP sessions can break during a move, so the application
+must be able to reconnect.

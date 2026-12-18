@@ -8,7 +8,9 @@ global_defs {
 vrrp_script check_endpoint {
     script "/etc/keepalived/check_endpoint.sh"
     interval 2
-    weight 20
+    # An unhealthy listener must relinquish the VIP even with nopreempt.
+    weight 0
+    init_fail
     fall 2
     rise 2
 }

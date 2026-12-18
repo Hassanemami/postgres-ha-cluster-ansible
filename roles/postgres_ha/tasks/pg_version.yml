@@ -1,0 +1,46 @@
+---
+- name: Check for a previously pinned PostgreSQL major version
+  ansible.builtin.stat:
+    path: /etc/postgres-ha-pg-version
+  register: pg_version_marker
+
+- name: Read the previously pinned PostgreSQL major version
+  ansible.builtin.slurp:
+    src: /etc/postgres-ha-pg-version
+  register: pg_version_marker_content
+  when: pg_version_marker.stat.exists
+
+- name: Discover the newest PostgreSQL major version available in the PGDG repo
+  ansible.builtin.shell: |
+    set -o pipefail
+    {{ __pg_version_discovery_cmd }}
+  args:
+    executable: /bin/bash
+  register: pg_version_discovered
+  changed_when: false
+  when:
+    - not pg_version_marker.stat.exists
+    - pg_version == "auto"
+
+- name: Pin the effective PostgreSQL major version for this run
+  ansible.builtin.set_fact:
+    pg_version: >-
+      {{ (pg_version_marker_content.content | b64decode | trim)
+         if pg_version_marker.stat.exists
+         else (pg_version_discovered.stdout | trim if pg_version == 'auto' else pg_version) }}
+
+- name: Fail if no PostgreSQL major version could be determined
+  ansible.builtin.assert:
+    that:
+      - pg_version | string is match('^[0-9]+$')
+    fail_msg: >-
+      Could not auto-detect a PostgreSQL major version from the configured
+      repositories. Set pg_version in group_vars/all/vars.yml and avoid
+      passing pg_version=auto as an extra variable, which overrides discovery.
+
+- name: Persist the chosen PostgreSQL major version for future runs
+  ansible.builtin.copy:
+    dest: /etc/postgres-ha-pg-version
+    content: "{{ pg_version }}\n"
+    mode: "0644"
+  when: not pg_version_marker.stat.exists

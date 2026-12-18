@@ -87,7 +87,7 @@
       # there PostgreSQL retries automatically; a non-zero failed_count that
       # keeps growing across runs means archiving is still broken.
       ansible.builtin.command: >-
-        {{ pg_bin_dir }}/psql -tAc
+        {{ pg_bin_dir }}/psql -p {{ postgresql_port }} -tAc
         "SELECT archived_count, failed_count, last_failed_time FROM pg_stat_archiver"
       become: true
       become_user: postgres

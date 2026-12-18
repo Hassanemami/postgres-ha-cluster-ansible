@@ -30,7 +30,13 @@ jobs:
         run: ansible-lint
 
       - name: Playbook syntax check
-        run: ansible-playbook --syntax-check site.yml
+        run: |
+          ansible-playbook --syntax-check site.yml
+          ansible-playbook --syntax-check validate.yml
+          ansible-playbook --syntax-check cleanup.yml
+
+      - name: Test planner in an isolated copy
+        run: python tests/test_plan.py
 
   render:
     name: Render and validate every template

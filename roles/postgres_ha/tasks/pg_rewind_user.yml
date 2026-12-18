@@ -24,6 +24,7 @@
   block:
     - name: Create rewind_user role
       community.postgresql.postgresql_user:
+        port: "{{ postgresql_port }}"
         name: rewind_user
         password: "{{ vault_postgres_rewind_password }}"
         role_attr_flags: LOGIN
@@ -33,7 +34,8 @@
 
     - name: Grant rewind_user the privileges pg_rewind needs (PostgreSQL 11+, no superuser)
       community.postgresql.postgresql_query:
-        db: postgres
+        port: "{{ postgresql_port }}"
+        login_db: postgres
         query: "GRANT EXECUTE ON function pg_catalog.{{ item }} TO rewind_user"
       loop:
         - "pg_ls_dir(text, boolean, boolean)"

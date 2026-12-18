@@ -47,30 +47,25 @@
 # to exist once, on the current Patroni leader. The leader is resolved in
 # tasks/detect_leader.yml (imported earlier) into `patroni_leader`.
 
-- name: Check whether the pgbouncer role already exists
-  ansible.builtin.command: >
-    sudo -u postgres {{ pg_bin_dir }}/psql -tAc "SELECT 1 FROM pg_roles WHERE rolname='pgbouncer';"
-  register: pgbouncer_role_check
-  changed_when: false
-  when: inventory_hostname == patroni_leader
-
 - name: Create or update the pgbouncer auth role on the leader
-  # Always sets the password: if vault_pgbouncer_password is rotated, the
-  # role must follow it or auth_query starts failing.
-  ansible.builtin.command: >
-    sudo -u postgres {{ pg_bin_dir }}/psql -c
-    "{{ 'ALTER' if pgbouncer_role_check.stdout | default('') | trim == '1' else 'CREATE' }}
-     USER pgbouncer WITH PASSWORD '{{ vault_pgbouncer_password }}';"
+  community.postgresql.postgresql_user:
+    name: pgbouncer
+    port: "{{ postgresql_port }}"
+    password: "{{ vault_pgbouncer_password }}"
+    role_attr_flags: LOGIN
+  become: true
+  become_user: postgres
   when: inventory_hostname == patroni_leader
-  changed_when: true
   no_log: true
 
 - name: Create or replace the user_search() auth-query function on the leader
   ansible.builtin.command: >
-    sudo -u postgres {{ pg_bin_dir }}/psql -c
+    sudo -u postgres {{ pg_bin_dir }}/psql -p {{ postgresql_port }} -c
     "CREATE OR REPLACE FUNCTION public.user_search(uname text)
      RETURNS TABLE(usename name, passwd text)
      LANGUAGE sql SECURITY DEFINER AS
-     $function$ SELECT usename, passwd FROM pg_catalog.pg_shadow WHERE usename=$1; $function$; REVOKE ALL ON FUNCTION public.user_search(text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION public.user_search(text) TO pgbouncer;"
+     $function$ SELECT usename, passwd FROM pg_catalog.pg_shadow WHERE usename=$1; $function$;
+     REVOKE ALL ON FUNCTION public.user_search(text) FROM PUBLIC;
+     GRANT EXECUTE ON FUNCTION public.user_search(text) TO pgbouncer;"
   when: inventory_hostname == patroni_leader
   changed_when: true

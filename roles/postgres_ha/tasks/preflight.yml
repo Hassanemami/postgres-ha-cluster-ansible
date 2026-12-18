@@ -51,7 +51,7 @@
 - name: Validate secrets for the selected services
   ansible.builtin.assert:
     that:
-      - vars[item] | default('') | string | trim not in ['', 'CHANGE_ME']
+      - vars[item] | default('', true) | string | trim not in ['', 'CHANGE_ME']
     fail_msg: "Set {{ item }} in group_vars/all/vault.yml before deploying."
     quiet: true
   loop: >-
@@ -77,7 +77,7 @@
   ansible.builtin.assert:
     that:
       - item.password_var is defined
-      - vars[item.password_var] | default('') | string | trim not in ['', 'CHANGE_ME']
+      - vars[item.password_var] | default('', true) | string | trim not in ['', 'CHANGE_ME']
     fail_msg: "Set password_var and its vault secret for {{ item.name }}."
     quiet: true
   loop: "{{ postgres_users }}"
@@ -95,12 +95,43 @@
       set keepalived_enabled: false if you front the cluster some other way.
   when: use_keepalived
 
-- name: Verify every node can resolve every other node
+- name: Require an inventory address for every node
   ansible.builtin.assert:
     that:
-      - hostvars[item]['ansible_host'] is defined
+      - hostvars[item]['ansible_host'] | default('', true) | trim | length > 0
     fail_msg: "Host {{ item }} has no ansible_host set in the inventory."
   loop: "{{ groups['all'] }}"
+
+- name: Check for duplicate inventory addresses and conflicting VIPs
+  vars:
+    addresses: "{{ groups['all'] | map('extract', hostvars, 'ansible_host') | list }}"
+  ansible.builtin.assert:
+    that:
+      - addresses | unique | length == addresses | length
+      - not use_keepalived or keepalived_vip not in addresses
+    fail_msg: Each node and the virtual IP must have distinct addresses.
+  run_once: true
+
+- name: Check the configured PgCat binary on the controller
+  when: use_pgcat and pgcat_binary_src | length > 0
+  run_once: true
+  delegate_to: localhost
+  become: false
+  block:
+    - name: Inspect the local binary
+      ansible.builtin.stat:
+        path: "{{ pgcat_binary_src }}"
+        follow: true
+        get_checksum: false
+      register: pgcat_source
+
+    - name: Require a readable PgCat binary
+      ansible.builtin.assert:
+        that:
+          - pgcat_binary_src is abs
+          - pgcat_source.stat.isreg | default(false)
+          - pgcat_source.stat.readable | default(false)
+        fail_msg: Set pgcat_binary_src to an absolute, readable file on the controller.
 
 # ---------------------------------------------------------------------------
 # Outbound network access
@@ -111,19 +142,33 @@
 # exactly which endpoint is unreachable so a mirror can be configured
 # before anything is installed. See docs/offline-and-mirrors.md.
 
+- name: Check local mirror files on the target
+  ansible.builtin.stat:
+    path: "{{ item.url | regex_replace('^file://', '') }}"
+    get_checksum: false
+    follow: true
+  register: local_source
+  failed_when: not (local_source.stat.isreg | default(false) and local_source.stat.readable | default(false))
+  loop: "{{ preflight_required_endpoints }}"
+  loop_control:
+    label: "{{ item.what }} ({{ item.url }})"
+  when: item.url is match('^(file:///|/)')
+
 - name: Check outbound access to the endpoints this run needs
   ansible.builtin.uri:
     url: "{{ item.url }}"
     method: HEAD
     timeout: "{{ preflight_connectivity_timeout }}"
-    status_code: [200, 301, 302, 400, 401, 403, 405]
+    status_code: [200, 405]
   loop: "{{ preflight_required_endpoints }}"
   loop_control:
     label: "{{ item.what }}"
   register: preflight_connectivity
   changed_when: false
   failed_when: false
-  when: preflight_check_connectivity | bool
+  when:
+    - preflight_check_connectivity | bool
+    - item.url is match('^https?://')
 
 - name: Collect the endpoints that did not answer
   ansible.builtin.set_fact:
@@ -133,7 +178,8 @@
     label: "{{ item.item.what | default('?') }}"
   when:
     - preflight_check_connectivity | bool
-    - item.status | default(-1) not in [200, 301, 302, 400, 401, 403, 405]
+    - item is not skipped
+    - item.status | default(-1) not in [200, 405]
 
 - name: Fail when a required source is unreachable
   ansible.builtin.fail:
@@ -146,22 +192,6 @@
       Configure a local mirror (see docs/offline-and-mirrors.md) or set
       preflight_check_connectivity: false to proceed anyway.
   when: preflight_unreachable | default([]) | length > 0
-
-- name: Ensure a time sync daemon is installed
-  ansible.builtin.package:
-    name: chrony
-    state: present
-  when: manage_time_sync | bool
-
-- name: Ensure the time sync daemon is running
-  # Clock skew between nodes makes Patroni TTL behaviour and correlated log
-  # analysis extremely confusing to debug.
-  ansible.builtin.systemd:
-    name: "{{ 'chrony' if ansible_os_family == 'Debian' else 'chronyd' }}"
-    state: started
-    enabled: true
-  when: manage_time_sync | bool
-  failed_when: false
 
 - name: Report deployment plan
   ansible.builtin.debug:

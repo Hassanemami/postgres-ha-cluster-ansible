@@ -12,6 +12,7 @@
   block:
     - name: Create application roles
       community.postgresql.postgresql_user:
+        port: "{{ postgresql_port }}"
         name: "{{ item.name }}"
         password: "{{ lookup('vars', item.password_var) }}"
         role_attr_flags: "{{ 'LOGIN' if item.login | default(true) else 'NOLOGIN' }}"
@@ -22,6 +23,7 @@
 
     - name: Create application databases
       community.postgresql.postgresql_db:
+        port: "{{ postgresql_port }}"
         name: "{{ item.name }}"
         owner: "{{ item.owner | default(omit) }}"
         encoding: "{{ item.encoding | default('UTF8') }}"
@@ -30,6 +32,7 @@
 
     - name: Grant connect privileges where an owner is not set
       community.postgresql.postgresql_privs:
+        port: "{{ postgresql_port }}"
         login_db: "{{ item.name }}"
         role: "{{ item.grant_to }}"
         type: database

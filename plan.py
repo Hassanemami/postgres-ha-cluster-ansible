@@ -54,7 +54,7 @@ def ask_ip(prompt, default=None):
     while True:
         raw = ask(prompt, default=default)
         try:
-            ipaddress.ip_address(raw)
+            ipaddress.IPv4Address(raw)
             return raw
         except ValueError:
             print(f"  '{raw}' doesn't look like a valid IP address.")
@@ -141,7 +141,7 @@ that don't add fault tolerance over the odd number below them).
         if ask_yesno(
             "Use a floating virtual IP (keepalived) so apps have one stable "
             "address that always points at a healthy node?",
-            default=True,
+            default=False,
         ):
             keepalived_vip = ask_ip(
                 "  VIP address (must be free on the same subnet as your nodes, "
@@ -172,10 +172,11 @@ def write_inventory(hosts, force=False):
         print(f"\n{INVENTORY_FILE} already exists.")
         if not ask_yesno("Overwrite it with the hosts you just entered?", default=False):
             print("Leaving the existing inventory untouched.")
-            return
+            return False
     INVENTORY_FILE.parent.mkdir(parents=True, exist_ok=True)
     INVENTORY_FILE.write_text(render_inventory(hosts))
     print(f"Wrote {INVENTORY_FILE}")
+    return True
 
 
 def update_vars_file(deployment_mode, connection_mode, keepalived_vip):
@@ -199,11 +200,8 @@ def update_vars_file(deployment_mode, connection_mode, keepalived_vip):
     if keepalived_vip:
         text = set_or_append(text, "keepalived_vip", f'"{keepalived_vip}"')
         text = set_or_append(text, "keepalived_enabled", "true")
-    elif deployment_mode == "cluster":
-        # Explicit "false" is required here, not just omission: the default
-        # in roles/postgres_ha/defaults/main.yml is keepalived_enabled: true,
-        # and preflight.yml fails the whole run if that default is left on
-        # with no VIP configured.
+    else:
+        text = set_or_append(text, "keepalived_vip", '""')
         text = set_or_append(text, "keepalived_enabled", "false")
 
     VARS_FILE.write_text(text)
@@ -220,7 +218,7 @@ def print_next_steps(deployment_mode, connection_mode, hosts):
        ansible-galaxy collection install -r requirements.yml
 
   2. Set up secrets:
-       cp group_vars/all/vault.yml.example group_vars/all/vault.yml
+       cp -n group_vars/all/vault.yml.example group_vars/all/vault.yml
        $EDITOR group_vars/all/vault.yml
        ansible-vault encrypt group_vars/all/vault.yml
 
@@ -232,6 +230,7 @@ def print_next_steps(deployment_mode, connection_mode, hosts):
      (memory budget, backup retention, TLS, ...) - see docs/CONFIGURATION.md.
 
   5. Run it:
+       ansible-playbook validate.yml --ask-vault-pass
        ansible-playbook site.yml --ask-vault-pass
 
 Summary of what you chose:
@@ -254,8 +253,6 @@ def main():
         deployment_mode = args.mode
         connection_mode = args.connection or "haproxy"
         ip_list = [ip.strip() for ip in args.nodes.split(",") if ip.strip()]
-        for ip in ip_list:
-            ipaddress.ip_address(ip)  # raises ValueError on bad input
         if deployment_mode == "single_node" and len(ip_list) != 1:
             parser.error("single_node needs exactly one --nodes IP")
         if deployment_mode == "cluster" and (len(ip_list) < 3 or len(ip_list) % 2 == 0):
@@ -265,8 +262,23 @@ def main():
     else:
         deployment_mode, connection_mode, hosts, keepalived_vip = wizard()
 
+    addresses = [ip for _, ip in hosts]
+    if keepalived_vip:
+        if deployment_mode != "cluster":
+            parser.error("--vip requires cluster mode")
+        addresses.append(keepalived_vip)
+    try:
+        for ip in addresses:
+            ipaddress.IPv4Address(ip)
+    except ValueError as exc:
+        parser.error(str(exc))
+    if len(set(addresses)) != len(addresses):
+        parser.error("node addresses and VIP must be distinct")
+    if not VARS_FILE.is_file():
+        parser.error(f"missing {VARS_FILE}")
+    if not write_inventory(hosts, force=args.force):
+        return
     update_vars_file(deployment_mode, connection_mode, keepalived_vip)
-    write_inventory(hosts, force=args.force)
     print_next_steps(deployment_mode, connection_mode, hosts)
 
 

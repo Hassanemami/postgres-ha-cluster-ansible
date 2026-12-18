@@ -16,6 +16,18 @@ install collections, and set up the vault.
   including `community.crypto` for pgBackRest SSH keys. On Debian-family
   systems the role installs `python3-debian` for PGDG repository setup.
 
+## Validate a deployment
+
+From the repository root, run `ansible-playbook validate.yml --ask-vault-pass`
+using the same inventory and variables as the deployment. The
+[validation playbook](../../validate.yml) checks SSH and sudo access,
+inventory addresses, required secrets, local files and HTTP sources.
+It leaves services unchanged. The main playbook repeats these checks
+before installing packages.
+
+Set `pg_version` in `group_vars/all/vars.yml`. Passing `-e pg_version=auto`
+overrides the version discovered by the role and prevents installation.
+
 ## Role variables
 
 All tunables live in `defaults/main.yml` and are documented there. Notable
@@ -23,6 +35,8 @@ ones:
 
 | Variable | Default | Purpose |
 |---|---|---|
+| `keepalived_enabled` | `false` | Enable a floating address for the cluster proxy. See [Keepalived setup](../../docs/keepalived.md). |
+| `keepalived_vip` | `""` | Reserve an unused IPv4 address on the shared subnet before enabling Keepalived. |
 | `pg_version` | `auto` | PostgreSQL major version. `auto` detects the newest one PGDG offers on a node's first run and then pins it (see below); set a number (e.g. `18`) to skip detection |
 | `etcd_version` | `v3.6.14` | etcd release to install. Pinned on purpose - set `latest` to always fetch the newest GitHub release instead |
 | `auto_update_packages` | `false` | when true, every run upgrades PostgreSQL (within its pinned major), Patroni, PgBouncer and HAProxy to the newest package available. Off by default so re-running the playbook to change one setting doesn't also upgrade a live cluster |
@@ -104,15 +118,16 @@ new installation. Generate independent secrets, for example with
 - **PgCat's client-facing auth is MD5, not SCRAM**, and everything inside an
   explicit `BEGIN`/`COMMIT` goes to the primary. See [the PgCat guide](../../docs/PGCAT.md) before
   choosing `connection_mode: pgcat`.
-- **Failover has not been validated by an automated test.** CI lints the
-  role and renders/validates every template; it does not stand up a cluster
-  and kill a primary. Run your own failover drill before you depend on it.
+- **Test recovery in your own network.** The [lab checks](../../README.md#deployment-test-coverage)
+  covered planned database switchovers and proxy outages. Rehearse an
+  unexpected leader loss and a restore before relying on the cluster.
 
 ## Example playbook
 
 ```yaml
 - hosts: all
   become: true
+  any_errors_fatal: true
   roles:
     - postgres_ha
 ```

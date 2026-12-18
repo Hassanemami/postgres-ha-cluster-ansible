@@ -1,0 +1,10 @@
+---
+- name: Check deployment settings and connectivity without installing services
+  hosts: all
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Run deployment checks
+      ansible.builtin.import_role:
+        name: postgres_ha
+        tasks_from: validate

@@ -42,6 +42,8 @@ connection_mode: "haproxy"
 # instead). shared_buffers/effective_cache_size/work_mem come from
 # tasks/memory_tuning.yml, computed from actual host RAM.
 standalone_postgresql_parameters:
+  port: "{{ postgresql_port }}"
+  listen_addresses: "127.0.0.1,{{ ansible_default_ipv4.address }}"
   shared_buffers: "{{ shared_buffers }}"
   effective_cache_size: "{{ effective_cache_size }}"
   work_mem: "{{ work_mem }}"
@@ -263,7 +265,7 @@ pgbackrest_s3_region: ""
 # Without a VIP, HAProxy on a single node is a single point of failure and
 # clients have to know every node's address. keepalived floats one address
 # across the nodes so applications have a single stable endpoint.
-keepalived_enabled: true
+keepalived_enabled: false
 keepalived_vip: ""            # e.g. "10.0.0.10" - REQUIRED when enabled
 keepalived_interface: "{{ ansible_default_ipv4.interface }}"
 keepalived_virtual_router_id: 51
@@ -348,13 +350,22 @@ postgres_exporter_download_base_url: "https://github.com/prometheus-community/po
 # surfaces as one clear error instead of a half-built cluster.
 preflight_check_connectivity: true
 preflight_connectivity_timeout: 10
+release_arch: "{{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}"
+etcd_archive_url: >-
+  {{ etcd_download_base_url }}/{{ etcd_effective_version | default(etcd_version) }}/etcd-{{
+  etcd_effective_version | default(etcd_version) }}-linux-{{ release_arch }}.tar.gz
+exporter_archive_url: >-
+  {{ postgres_exporter_download_base_url }}/v{{ postgres_exporter_version }}/postgres_exporter-{{ postgres_exporter_version }}.linux-{{ release_arch }}.tar.gz
 preflight_required_endpoints: >-
   {{
-    ([{'what': 'PGDG apt repository', 'url': pgdg_apt_uri}]
+    ([{'what': 'PGDG apt repository', 'url': pgdg_apt_uri ~ '/dists/' ~ ansible_distribution_release ~ '-pgdg/InRelease'},
+      {'what': 'PGDG signing key', 'url': pgdg_apt_key_url}]
        if ansible_os_family == 'Debian' else
      [{'what': 'PGDG yum repository', 'url': pgdg_yum_repo_rpm}])
-    + ([{'what': 'etcd releases (GitHub)', 'url': etcd_download_base_url}]
-       if is_cluster | default(false) else [])
+    + ([{'what': 'etcd releases (GitHub)', 'url': etcd_archive_url}]
+       if is_cluster | default(false) and etcd_version != 'latest' else [])
+    + ([{'what': 'PostgreSQL exporter', 'url': exporter_archive_url}]
+       if monitoring_enabled | bool and postgres_exporter_enabled | bool else [])
     + ([{'what': 'GitHub API (etcd_version: latest)', 'url': github_api_url}]
        if (is_cluster | default(false) and etcd_version == 'latest') else [])
     + ([{'what': 'rustup (PgCat build)', 'url': rustup_install_url}]

@@ -38,6 +38,7 @@ installed services running. Plan migrations and retire old listeners explicitly.
 
 ```
 .
+├── validate.yml             # read-only deployment checks
 ├── ansible.cfg              # sane defaults (inventory path, retry files off, ...)
 ├── site.yml                 # top-level playbook
 ├── cleanup.yml              # full teardown (see "Tearing everything down")
@@ -54,7 +55,7 @@ installed services running. Plan migrations and retire old listeners explicitly.
 │   ├── offline-and-mirrors.md  # running behind a filtered network / mirrors
 │   └── troubleshooting.md   # failures seen in real runs, and their fixes
 ├── examples/                # runnable app connection snippets
-├── tests/                   # template render + validation test (also run in CI)
+├── tests/                   # planner and template tests run in CI
 └── roles/postgres_ha/       # the actual role (see roles/postgres_ha/README.md)
 ```
 
@@ -105,11 +106,11 @@ without hand-editing YAML:
 ./plan.py
 ```
 
-It writes `deployment_mode`/`connection_mode` into
-`group_vars/all/vars.yml` and, for a fresh setup, `inventory/hosts.yml` -
-then tells you exactly what to do next (vault, run the playbook). You can
-skip it and edit those two variables by hand instead; nothing about the
-wizard is required.
+The wizard updates `inventory/hosts.yml` and `group_vars/all/vars.yml`.
+Declining an inventory overwrite leaves both files unchanged. Each node
+needs a distinct IPv4 address. The optional VIP must also be distinct.
+Running the planner without a VIP clears the previous VIP and disables
+Keepalived. You can also edit both files directly.
 
 ## Quick start
 
@@ -126,9 +127,10 @@ The planner edits [the inventory](inventory/hosts.yml) and
 Replace the example addresses, set the SSH user, and check these choices
 before the first run.
 
-- **Cluster networking**. The sample enables Keepalived with an empty VIP.
-  Reserve an unused address and set `keepalived_vip`, or set
-  `keepalived_enabled: false` and use node addresses or your own load balancer.
+- **Cluster networking**. The sample uses node addresses. For a floating IPv4
+  address, reserve an unused address outside DHCP on the same subnet, set
+  `keepalived_enabled: true` and `keepalived_vip`, and allow VRRP between
+  nodes. Use an eight-character VRRP password in the vault.
 - **Application access**. Uncomment and adapt `postgres_users` and
   `postgres_databases` if Ansible should provision your application.
   PgCat requires both lists. Set `pgcat_binary_src` to an absolute path on
@@ -149,9 +151,15 @@ passwords. The [role guide](roles/postgres_ha/README.md#secrets) lists
 the remaining requirements.
 
 ```bash
-ansible-playbook site.yml --syntax-check --ask-vault-pass
+ansible-playbook validate.yml --ask-vault-pass
 ansible-playbook site.yml --ask-vault-pass
 ```
+
+The first command checks SSH, privilege escalation, settings and remote
+HTTP sources without installing services. The deployment repeats these checks.
+On Debian and Ubuntu, make sure `apt update` works without installation media.
+Disable stale CD-ROM entries if the installer left them behind. For restricted
+networks, configure [mirrors](docs/offline-and-mirrors.md) before validation.
 
 Add `--ask-pass` for SSH password login and `--ask-become-pass` when sudo
 prompts for a password. Run the full playbook first. Some tagged tasks
@@ -180,6 +188,27 @@ A successful archive check alone does not create a backup. If needed, take
 the first one with `sudo -u postgres pgbackrest --stanza=postgres-cluster --type=full backup`.
 Local repositories have separate histories. Check the new primary after a
 switchover and rehearse a restore on an isolated host.
+
+### Deployment test coverage
+
+The lab used Ubuntu 24.04, PostgreSQL 19 and Ansible Core 2.18. We ran
+cleanup between deployments. OS prerequisites and package caches remained
+on the hosts. All three deployments passed full backup and pgBackRest
+verification checks.
+
+| Deployment | Application and availability checks |
+|---|---|
+| Single node | Direct TLS and PgBouncer connections, transaction writes and rollback |
+| Three nodes with PgCat | Prebuilt PgCat binary, writes through the VIP, proxy outage and planned Patroni switchover |
+| Three nodes with HAProxy and PgBouncer | Primary and replica routing, writes through the VIP, proxy outage and planned Patroni switchover |
+
+Both clusters moved the VIP to another node when the active proxy stopped.
+After the database switchover, both standbys resumed streaming. See the
+[VIP test procedure](docs/keepalived.md) and [application checks](examples/README.md#check-routing).
+
+CI checks the planner, YAML, playbook syntax and rendered templates.
+It does not deploy live hosts. The lab did not cover Red Hat systems,
+PgCat source builds, sudden loss of the database leader or a full restore.
 
 ## Version policy
 
@@ -222,13 +251,13 @@ earlier version of this repo was not safe to run in production:
 | **DCS failsafe** | `failsafe_mode: true` | Without it, losing etcd takes the whole cluster read-only even when every database node is healthy. With it, the leader keeps serving writes while it can reach all members. |
 | **REST API auth** | HTTP basic auth on unsafe endpoints | Previously anyone who could reach port 8008 could `POST /switchover` and fail over your production cluster. GET stays open so HAProxy health checks still work. |
 | **No `trust` auth** | `peer` for local socket, `scram-sha-256` everywhere else | The old `pg_hba.conf` had `trust` lines and a `0.0.0.0/0` rule. |
-| **Single endpoint** | keepalived floating VIP with an HAProxy health check | Otherwise HAProxy on one node is a single point of failure and clients must know every node's address. |
+| **Single endpoint** | Optional [Keepalived VIP](docs/keepalived.md) with a TCP check for HAProxy or PgCat | Otherwise HAProxy on one node is a single point of failure and clients must know every node's address. |
 | **etcd durability** | Raised backend quota, periodic auto-compaction, weekly staggered defrag timer, alarm disarm | etcd's DB never shrinks by itself. Hitting the default 2GB quota trips a NOSPACE alarm, which takes Patroni read-only. |
 | **Data safety** | `remove_data_directory_on_rewind_failure: false`, `data-checksums` at initdb | Never let automation wipe the only copy of unreplicated data. |
 | **Host tuning** | THP disabled (persisted via systemd unit), `vm.overcommit_memory=2`, swappiness, dirty ratios, `nofile` limits | THP causes latency spikes; overcommit settings stop the OOM killer choosing the postmaster and taking down the whole instance. |
 | **Monitoring** | Patroni `/metrics`, etcd metrics port, postgres_exporter with the `pg_monitor` role | You cannot operate what you cannot see. Uses `pg_monitor`, not superuser. |
 | **Query-level routing** | PgCat, parsing every query and splitting SELECT/write traffic automatically over one connection | HAProxy alone can only split by connection, not by statement - fine for apps willing to manage two pools, but many high-throughput apps want this handled for them. See docs/PGCAT.md. |
-| **Preflight checks** | Odd node count, placeholder secrets, VIP set, time sync running | Catches the mistakes that are painful to debug after the cluster is half-built. |
+| **Preflight checks** | Node count, duplicate addresses, secrets, VIP, PgCat binary and download URLs | Catches the mistakes that are painful to debug after the cluster is half-built. |
 
 ### Things you still must decide
 

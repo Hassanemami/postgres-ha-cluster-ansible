@@ -43,11 +43,11 @@
 
         - name: Download postgres_exporter
           ansible.builtin.unarchive:
-            src: >-
-              {{ postgres_exporter_download_base_url }}/v{{ postgres_exporter_version
-              }}/postgres_exporter-{{ postgres_exporter_version }}.linux-{{ exporter_arch }}.tar.gz
+            src: "{{ exporter_archive_url }}"
             dest: /tmp/
             remote_src: true
+          retries: 3
+          delay: 5
           when: postgres_exporter_version not in (exporter_installed.stderr | default('')) + (exporter_installed.stdout | default(''))
 
         - name: Install the postgres_exporter binary
@@ -56,6 +56,8 @@
             dest: /usr/local/bin/postgres_exporter
             mode: "0755"
             remote_src: true
+          retries: 3
+          delay: 5
           when: postgres_exporter_version not in (exporter_installed.stderr | default('')) + (exporter_installed.stdout | default(''))
           notify: Restart postgres_exporter
 
@@ -66,7 +68,9 @@
             group: root
             mode: "0600"
             content: |
-              DATA_SOURCE_NAME=postgresql://postgres_exporter:{{ vault_exporter_password | urlencode | replace('/', '%2F') }}@127.0.0.1:{{ postgresql_port }}/postgres?sslmode=disable
+              DATA_SOURCE_NAME=postgresql://postgres_exporter:{{ exporter_password_encoded }}@127.0.0.1:{{ postgresql_port }}/postgres?sslmode=disable
+          vars:
+            exporter_password_encoded: "{{ vault_exporter_password | urlencode | replace('/', '%2F') }}"
           no_log: true
           notify: Restart postgres_exporter
 
