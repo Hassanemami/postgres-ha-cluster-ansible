@@ -5,6 +5,7 @@ pip install sqlalchemy psycopg2-binary
 """
 import os
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
 DB_HOST = os.environ.get("DB_HOST", "haproxy.internal")  # the VIP, or any HAProxy node
 DB_NAME = os.environ.get("DB_NAME", "app")
@@ -13,8 +14,9 @@ DB_PASS = os.environ.get("DB_PASSWORD", "")
 
 # Port 5000 -> HAProxy's "master" listener -> always the current primary.
 write_engine = create_engine(
-    f"postgresql+psycopg2://{DB_USER}:{DB_PASS}@{DB_HOST}:5000/{DB_NAME}"
-    "?sslmode=require",
+    URL.create("postgresql+psycopg2", username=DB_USER, password=DB_PASS,
+               host=DB_HOST, port=5000, database=DB_NAME,
+               query={"sslmode": os.environ.get("PGSSLMODE", "require")}),
     pool_pre_ping=True,     # detect a connection that died mid-failover
     pool_size=10,
     max_overflow=5,
@@ -22,8 +24,9 @@ write_engine = create_engine(
 
 # Port 5001 -> HAProxy's "replicas" listener -> round-robins live replicas.
 read_engine = create_engine(
-    f"postgresql+psycopg2://{DB_USER}:{DB_PASS}@{DB_HOST}:5001/{DB_NAME}"
-    "?sslmode=require",
+    URL.create("postgresql+psycopg2", username=DB_USER, password=DB_PASS,
+               host=DB_HOST, port=5001, database=DB_NAME,
+               query={"sslmode": os.environ.get("PGSSLMODE", "require")}),
     pool_pre_ping=True,
     pool_size=20,
     max_overflow=10,

@@ -71,6 +71,6 @@
     "CREATE OR REPLACE FUNCTION public.user_search(uname text)
      RETURNS TABLE(usename name, passwd text)
      LANGUAGE sql SECURITY DEFINER AS
-     $function$ SELECT usename, passwd FROM pg_shadow WHERE usename=$1; $function$;"
+     $function$ SELECT usename, passwd FROM pg_catalog.pg_shadow WHERE usename=$1; $function$; REVOKE ALL ON FUNCTION public.user_search(text) FROM PUBLIC; GRANT EXECUTE ON FUNCTION public.user_search(text) TO pgbouncer;"
   when: inventory_hostname == patroni_leader
   changed_when: true

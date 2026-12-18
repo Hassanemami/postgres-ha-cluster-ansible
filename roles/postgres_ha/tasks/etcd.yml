@@ -25,14 +25,14 @@
     url: "{{ etcd_download_base_url }}/{{ etcd_effective_version }}/etcd-{{ etcd_effective_version }}-linux-{{ etcd_arch }}.tar.gz"
     dest: "/tmp/etcd-{{ etcd_effective_version }}.tar.gz"
     mode: "0644"
-  when: etcd_effective_version not in etcd_installed_version.stdout
+  when: (etcd_effective_version | regex_replace('^v', '')) not in (etcd_installed_version.stdout | default('')).split()
 
 - name: Extract etcd archive
   ansible.builtin.unarchive:
     src: "/tmp/etcd-{{ etcd_effective_version }}.tar.gz"
     dest: /tmp/
     remote_src: true
-  when: etcd_effective_version not in etcd_installed_version.stdout
+  when: (etcd_effective_version | regex_replace('^v', '')) not in (etcd_installed_version.stdout | default('')).split()
 
 - name: Install etcd and etcdctl binaries to /usr/local/bin
   ansible.builtin.copy:
@@ -44,7 +44,7 @@
     - etcd
     - etcdctl
     - etcdutl
-  when: etcd_effective_version not in etcd_installed_version.stdout
+  when: (etcd_effective_version | regex_replace('^v', '')) not in (etcd_installed_version.stdout | default('')).split()
 
 - name: Create etcd system user
   ansible.builtin.user:

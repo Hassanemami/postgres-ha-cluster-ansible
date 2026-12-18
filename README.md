@@ -1,12 +1,14 @@
 # PostgreSQL HA Cluster (Patroni + etcd + HAProxy/PgCat + PgBouncer)
 
-Ansible project that deploys either a single plain PostgreSQL instance or a
-self-healing, highly available cluster across 3+ nodes - you choose which,
-plus how apps connect, with two variables (or an interactive wizard, see
-"Planning your deployment" below). Nothing you don't need gets installed:
-a `single_node` deployment skips etcd/Patroni/HAProxy/PgCat entirely, and
-choosing `connection_mode: pgcat` skips PgBouncer and HAProxy's read/write
-listeners rather than running everything side by side.
+Choose one deployment for a fresh inventory. The role installs the components
+for that mode. Switching modes skips unused tasks and can leave previously
+installed services running. Plan migrations and retire old listeners explicitly.
+
+| Deployment | Inventory | Application endpoint |
+|---|---|---|
+| `single_node` | One host | PostgreSQL on `5432` or PgBouncer on `6432` |
+| `cluster` + `haproxy` | Odd number of hosts, at least three | HAProxy on `5000` for writes and `5001` for reads, backed by PgBouncer |
+| `cluster` + `pgcat` | Odd number of hosts, at least three | PgCat on `6433` with a pool per application database |
 
 ```
                     Client
@@ -111,31 +113,73 @@ wizard is required.
 
 ## Quick start
 
-1. Plan the deployment (see above): `./plan.py`, or hand-edit
-   `deployment_mode`/`connection_mode` in `group_vars/all/vars.yml`.
-2. Install the required collections:
-   ```bash
-   ansible-galaxy collection install -r requirements.yml
-   ```
-3. Edit `inventory/hosts.yml` with your real hosts (one for `single_node`;
-   3 or 5, always odd, for `cluster`) - `./plan.py` does this for you.
-4. Set up secrets:
-   ```bash
-   cp group_vars/all/vault.yml.example group_vars/all/vault.yml
-   $EDITOR group_vars/all/vault.yml     # set real passwords
-   ansible-vault encrypt group_vars/all/vault.yml
-   ```
-5. Review the rest of `group_vars/all/vars.yml` (versions, ports, memory
-   budget, `pg_hba_extra_networks`).
-6. Run it:
-   ```bash
-   ansible-playbook site.yml --ask-vault-pass
-   ```
+Run from the repository root. Start with new hosts and an SSH account
+that can use sudo. Install Ansible on the controller, then run
 
-You can target a subset of the stack with tags, e.g.
-`ansible-playbook site.yml --ask-vault-pass --tags patroni`.
-Available tags: `etcd`, `postgresql`, `patroni`, `pgbouncer`, `haproxy`,
-`pgcat`, `backup`, `monitoring`, `security`, `tuning`.
+```bash
+ansible-galaxy collection install -r requirements.yml
+python3 plan.py
+```
+
+The planner edits [the inventory](inventory/hosts.yml) and
+[deployment settings](group_vars/all/vars.yml). You can edit them directly.
+Replace the example addresses, set the SSH user, and check these choices
+before the first run.
+
+- **Cluster networking**. The sample enables Keepalived with an empty VIP.
+  Reserve an unused address and set `keepalived_vip`, or set
+  `keepalived_enabled: false` and use node addresses or your own load balancer.
+- **Application access**. Uncomment and adapt `postgres_users` and
+  `postgres_databases` if Ansible should provision your application.
+  PgCat requires both lists. Set `pgcat_binary_src` to an absolute path on
+  the controller or explicitly enable `pgcat_build_from_source`.
+- **Secrets**. For a new deployment, create the vault once. Keep an existing
+  vault and edit it with `ansible-vault edit` on subsequent runs.
+
+```bash
+cp -n group_vars/all/vault.yml.example group_vars/all/vault.yml
+chmod 600 group_vars/all/vault.yml
+${EDITOR:-vi} group_vars/all/vault.yml
+ansible-vault encrypt group_vars/all/vault.yml
+```
+
+Replace the placeholders for every enabled service. Monitoring uses
+`vault_exporter_password`. Clusters also need the replication and rewind
+passwords. The [role guide](roles/postgres_ha/README.md#secrets) lists
+the remaining requirements.
+
+```bash
+ansible-playbook site.yml --syntax-check --ask-vault-pass
+ansible-playbook site.yml --ask-vault-pass
+```
+
+Add `--ask-pass` for SSH password login and `--ask-become-pass` when sudo
+prompts for a password. Run the full playbook first. Some tagged tasks
+depend on facts computed earlier in a full run.
+
+### Verify the deployment
+
+On a cluster node, check that exactly one member is the leader and that
+the other members are streaming. Use the same commands after a planned
+switchover and check the application endpoints again.
+
+```bash
+sudo -u postgres patronictl -c /etc/patroni/config.yml list
+sudo -u postgres psql -Atc "SELECT application_name, state, sync_state FROM pg_stat_replication"
+```
+
+On the current primary or standalone host, use your configured stanza name
+and check that a full backup exists. The default name is `postgres-cluster`.
+
+```bash
+sudo -u postgres pgbackrest --stanza=postgres-cluster check
+sudo -u postgres pgbackrest --stanza=postgres-cluster info
+```
+
+A successful archive check alone does not create a backup. If needed, take
+the first one with `sudo -u postgres pgbackrest --stanza=postgres-cluster --type=full backup`.
+Local repositories have separate histories. Check the new primary after a
+switchover and rehearse a restore on an isolated host.
 
 ## Version policy
 
@@ -155,7 +199,7 @@ Nothing upgrades itself behind your back by default:
   re-running the playbook never attempts a surprise major-version upgrade
   on a live cluster - see `roles/postgres_ha/README.md` for details on how
   to move to a new major version on purpose.
-- **PgCat** is pinned to a release tag and, by default, is *not* built on
+- **PgCat** is pinned to `v1.2.0` and, by default, is *not* built on
   the database nodes at all: set `pgcat_binary_src` to a binary you built
   elsewhere, or opt into on-host building with
   `pgcat_build_from_source: true`. See docs/PGCAT.md.
@@ -166,7 +210,7 @@ every download URL is a variable, and preflight checks reachability before
 installing anything.
 
 
-## What makes this production-grade
+## Features and operational trade-offs
 
 These are the things a bare Patroni tutorial leaves out, and the reason the
 earlier version of this repo was not safe to run in production:
@@ -195,8 +239,8 @@ earlier version of this repo was not safe to run in production:
 - **`synchronous_mode_strict: true`** means writes **block** when no sync
   standby is available. That is deliberate - it is the difference between an
   outage and silent data loss - but confirm it matches your durability policy.
-- **TLS is off by default** (`etcd_tls_enabled`, `patroni_restapi_tls_enabled`,
-  `pg_require_ssl`). This role does not run a CA. Point them at real
+- **Transport security**. PostgreSQL enables TLS by default but accepts plaintext.
+  The default etcd and Patroni REST listeners use HTTP. This role does not run a CA. Point them at real
   certificates before going to production; plain-HTTP etcd means anyone who
   reaches port 2379 owns your cluster state.
 - **pgBackRest repo is local by default** (`posix`). A backup on the same
@@ -208,16 +252,19 @@ earlier version of this repo was not safe to run in production:
 
 ## Connecting your application
 
-How you connect depends on the `deployment_mode` / `connection_mode` you
-picked when planning the cluster (see "Planning your deployment" above) -
-each deployment exposes exactly one of these, not all three:
+Use an application account and database that already exist. The examples
+below use placeholders. The default PgBouncer and PgCat client listeners
+do not configure TLS. HAProxy passes TCP through to PgBouncer. Use a
+trusted encrypted network or configure listener TLS before sending
+credentials over untrusted networks. See the [examples](examples/README.md)
+for client settings and routing checks.
 
 ### single_node
 
 ```
 postgresql://app_user:secret@<host>:5432/app?sslmode=require
 # or, pooled through PgBouncer:
-postgresql://app_user:secret@<host>:6432/app?sslmode=require
+postgresql://app_user:secret@<host>:6432/app?sslmode=disable
 ```
 
 One instance, no routing decisions to make.
@@ -228,49 +275,25 @@ One instance, no routing decisions to make.
 |---|---|---|---|
 | Writes (INSERT/UPDATE/DELETE/DDL) | VIP or any node | `5000` | current primary only, via PgBouncer |
 | Reads (SELECT) | VIP or any node | `5001` | round-robin across healthy replicas, via PgBouncer |
-| Reads that must include the sync replica | VIP or any node | `5002` | the synchronous replica only |
+| Reads that must include the sync replica | VIP or any node | `5002` | quorum members in quorum mode, otherwise synchronous replicas |
 | Reads where any lag is acceptable | VIP or any node | `5003` | async replicas only |
 | Cluster status / stats page | any node | `7000` | HAProxy's stats UI (HTTP basic auth) |
 
-HAProxy asks each node's Patroni `/primary` and `/replica` REST endpoints
-"are you the primary right now?" and routes each new connection
-accordingly - your application picks the port per query (or per
-repository/DAO method). Full SCRAM-SHA-256 auth end-to-end. See
-`examples/` for runnable snippets (`python_sqlalchemy.py`, `node_pg.js`),
-and `examples/libpq_target_session_attrs.md` for a variant that skips
-HAProxy entirely for libpq-based clients.
-
-```python
-# Python (SQLAlchemy) - see examples/python_sqlalchemy.py for the full version
-write_engine = create_engine(f"postgresql+psycopg2://app_user:{pw}@{host}:5000/app?sslmode=require")
-read_engine  = create_engine(f"postgresql+psycopg2://app_user:{pw}@{host}:5001/app?sslmode=require")
-```
-
-```javascript
-// Node.js (pg) - see examples/node_pg.js for the full version
-const writePool = new Pool({ host, port: 5000, ...common });
-const readPool  = new Pool({ host, port: 5001, ...common });
-```
+HAProxy checks Patroni for each backend. In the default quorum mode,
+`5002` checks `/quorum`. If every standby is a quorum member, `5003`
+has no eligible backend. Use `5000` for reads that must see a previous
+write. See [the dual-pool examples](examples/README.md).
 
 ### cluster with connection_mode: pgcat
 
 ```
-postgresql://app_user:secret@<vip-or-host>:6433/app?sslmode=require
+postgresql://app_user:secret@<vip-or-host>:6433/app?sslmode=disable
 ```
 
-Just run queries normally, on one connection. PgCat parses each one and
-sends `SELECT` to a replica, everything else to the primary - no dual-pool
-logic in your app. Full details, including two real limitations you
-should know about before choosing this mode (MD5-only client auth, and
-explicit transactions always going to the primary), are in
-**[docs/PGCAT.md](docs/PGCAT.md)**. This mode installs neither PgBouncer
-nor HAProxy: PgCat pools its own connections and is itself the endpoint on
-every node, so keepalived's VIP follows PgCat directly.
-
-```python
-# Python (SQLAlchemy) - see examples/pgcat_single_pool.py for the full version
-engine = create_engine(f"postgresql+psycopg2://app_user:{pw}@{host}:6433/app?sslmode=require")
-```
+PgCat routes eligible standalone reads to replicas and writes to the
+primary. Explicit transactions stay on the primary. The client protocol
+uses MD5 authentication. See [PgCat configuration](docs/PGCAT.md) and
+[the Python example](examples/pgcat_single_pool.py).
 
 **Why can't HAProxy alone do this?** It operates on TCP connections, not
 SQL - it cannot look inside an already-open connection mid-stream and
@@ -303,15 +326,14 @@ cluster state.
   across transactions, `LISTEN`/`NOTIFY`, and advisory locks held outside
   a transaction can all behave unexpectedly. Use `SET LOCAL` inside the
   transaction it applies to.
-- **`sslmode=require`** encrypts using the certificate this role deploys -
+- **Direct PostgreSQL connections** on `5432` can use `sslmode=require` with
   a self-signed pair generated in `/etc/postgresql-ssl` unless you set
   `pg_ssl_cert_file`/`pg_ssl_key_file`. It does not verify server identity,
   so `sslmode=verify-full` needs a real CA-issued certificate.
 - **Provisioning app users/databases**: this role does not create your
   application's database or role unless you tell it to. Add entries to
   `postgres_users` and `postgres_databases` in `group_vars/all/vars.yml`
-  (passwords go in vault.yml) - required in every mode, PgCat pools are
-  built from these same entries.
+  (passwords go in the vault). PgCat builds its pools from those entries.
 
 
 ## Tearing everything down

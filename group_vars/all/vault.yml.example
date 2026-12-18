@@ -39,3 +39,6 @@ vault_pgcat_admin_password: "CHANGE_ME"
 
 # --- Application users (only needed if you use postgres_users above) ---
 # vault_app_user_password: "CHANGE_ME"
+
+# --- Required when monitoring_enabled and postgres_exporter_enabled are true ---
+vault_exporter_password: "CHANGE_ME"

@@ -49,6 +49,8 @@ standalone_postgresql_parameters:
   max_connections: "{{ pg_max_connections }}"
   password_encryption: "scram-sha-256"
   wal_level: "replica"
+  archive_mode: "{{ 'on' if pgbackrest_enabled | bool else 'off' }}"
+  archive_command: "{{ 'pgbackrest --stanza=' ~ pgbackrest_stanza ~ ' archive-push %p' if pgbackrest_enabled | bool else '' }}"
   max_wal_senders: "10"
   checkpoint_completion_target: "0.9"
   random_page_cost: "1.1"
@@ -273,7 +275,7 @@ keepalived_auth_pass: "{{ vault_keepalived_auth_pass | default('') }}"
 monitoring_enabled: true
 # Patroni exposes Prometheus metrics on its REST API at /metrics.
 postgres_exporter_enabled: true
-postgres_exporter_version: "0.15.0"
+postgres_exporter_version: "0.21.1"
 node_exporter_enabled: false
 
 # ============================================================================
@@ -369,7 +371,7 @@ preflight_required_endpoints: >-
 # partly-experimental project (per its own docs) with no stable package
 # repo for either OS family, so this role builds it from source. Set to
 # "latest" to always build the newest GitHub release instead.
-pgcat_version: "v1.3.0"
+pgcat_version: "v1.2.0"
 
 # How the binary gets onto the nodes. Preferred: build PgCat somewhere that
 # is not a production database server and set pgcat_binary_src to the path
@@ -390,6 +392,7 @@ pgcat_prometheus_port: 9930
 pgcat_worker_threads: "{{ [ansible_processor_vcpus | default(4) | int, 4] | max }}"
 
 pgcat_pool_mode: "transaction"
+pgcat_pool_size: 20
 pgcat_query_parser_enabled: true
 pgcat_query_parser_read_write_splitting: true
 # false = replicas only serve reads while they're healthy; the primary is
@@ -437,3 +440,4 @@ vault_patroni_restapi_password: "CHANGE_ME"
 vault_etcd_password: "CHANGE_ME"
 vault_keepalived_auth_pass: "CHANGE_ME"
 vault_pgcat_admin_password: "CHANGE_ME"
+vault_exporter_password: "CHANGE_ME"

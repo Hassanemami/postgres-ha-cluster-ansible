@@ -7,6 +7,7 @@ pip install sqlalchemy psycopg2-binary
 """
 import os
 from sqlalchemy import create_engine, text
+from sqlalchemy.engine import URL
 
 DB_HOST = os.environ.get("DB_HOST", "haproxy.internal")  # the VIP, or any node
 DB_NAME = os.environ.get("DB_NAME", "app")
@@ -16,8 +17,9 @@ DB_PASS = os.environ.get("DB_PASSWORD", "")
 # Port 6433 -> PgCat, which decides per query where it goes.
 # Note: PgCat's client-facing auth is MD5, not SCRAM - see docs/PGCAT.md.
 engine = create_engine(
-    f"postgresql+psycopg2://{DB_USER}:{DB_PASS}@{DB_HOST}:6433/{DB_NAME}"
-    "?sslmode=require",
+    URL.create("postgresql+psycopg2", username=DB_USER, password=DB_PASS,
+               host=DB_HOST, port=6433, database=DB_NAME,
+               query={"sslmode": os.environ.get("PGSSLMODE", "require")}),
     pool_pre_ping=True,
     pool_size=20,
     max_overflow=10,
@@ -35,7 +37,7 @@ def create_order(order_id: int, amount: float) -> None:
 
 def list_recent_orders():
     # A read - PgCat's query parser sends this to a healthy replica.
-    with engine.connect() as conn:
+    with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
         return conn.execute(
             text("SELECT id, amount FROM orders ORDER BY id DESC LIMIT 20")
         ).fetchall()

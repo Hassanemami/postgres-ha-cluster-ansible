@@ -17,6 +17,7 @@
 
 - name: Load OS-family specific variables
   ansible.builtin.include_vars: "{{ ansible_os_family }}.yml"
+  tags: [always]
 
 - name: Compute which components this deployment actually needs
   ansible.builtin.set_fact:
@@ -29,6 +30,7 @@
     use_pgbouncer: "{{ not (deployment_mode == 'cluster' and connection_mode == 'pgcat') }}"
     use_keepalived: "{{ deployment_mode == 'cluster' and keepalived_enabled | bool }}"
     use_watchdog: "{{ deployment_mode == 'cluster' and patroni_watchdog_enabled | bool }}"
+  tags: [always]
 
 - name: Run preflight checks
   ansible.builtin.import_tasks: preflight.yml
@@ -37,6 +39,7 @@
 - name: Decide whether packages should be force-upgraded to latest on every run
   ansible.builtin.set_fact:
     pkg_install_state: "{{ 'latest' if auto_update_packages | bool else 'present' }}"
+  tags: [always]
 
 - name: Enable the extra OS repositories the stack depends on
   ansible.builtin.import_tasks: os_repos.yml

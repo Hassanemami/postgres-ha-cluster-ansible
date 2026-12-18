@@ -25,13 +25,13 @@ __prereq_packages:
   - python3-libselinux
 
 __postgres_packages:
+  - python3-psycopg2
   - "postgresql{{ pg_version }}-server"
   - "postgresql{{ pg_version }}-contrib"
 
 __patroni_packages:
   - patroni
   - patroni-etcd
-  - python3-psycopg2
 
 __pgbouncer_packages:
   - pgbouncer

@@ -28,7 +28,7 @@
         - pgbackrest_lock_path != '/tmp/pgbackrest'
         - pgbackrest_running.rc != 0
 
-    # --- stanza creation: leader only, and only once ------------------------
+    # --- stanza creation for local or shared repositories ------------------------
 
     - name: Check whether the pgBackRest stanza already exists
       ansible.builtin.command: "pgbackrest --stanza={{ pgbackrest_stanza }} info --output=json"
@@ -38,7 +38,8 @@
       changed_when: false
       failed_when: false
 
-    - name: Create the pgBackRest stanza on the leader
+    - name: Initialize each local repository or the shared repository once
+      throttle: 1
       # Retried: with a cluster-aware stanza, stanza-create talks to every
       # pg<n>-host, and on a first run a replica may still be cloning. A
       # few retries beat failing the whole play over a node that is 20
@@ -47,14 +48,14 @@
       become: true
       become_user: postgres
       register: pgbackrest_stanza_create
-      changed_when: "'completed successfully' in pgbackrest_stanza_create.stderr | default('')"
+      changed_when: "'completed successfully' in pgbackrest_stanza_create.stdout | default('')"
       failed_when: false
       retries: 5
       delay: 15
       until: pgbackrest_stanza_create.rc == 0
       when:
-        - inventory_hostname == patroni_leader | default('')
-        - "'[]' in pgbackrest_info.stdout or pgbackrest_info.rc != 0"
+        - inventory_hostname == patroni_leader or (pgbackrest_repo_type == 'posix' and pgbackrest_cluster_aware | bool)
+        - pgbackrest_info.rc != 0 or not ((pgbackrest_info.stdout | from_json | first | default({})).db | default([]) | length)
 
     - name: Fail with the pgBackRest stanza-create output
       ansible.builtin.fail:
@@ -75,16 +76,9 @@
       become_user: postgres
       register: pgbackrest_check
       changed_when: false
-      failed_when: false
-      when: inventory_hostname == patroni_leader | default('')
-
-    - name: Report pgBackRest check result
-      ansible.builtin.debug:
-        msg: >-
-          {{ 'pgBackRest check PASSED - archiving and repo are working.'
-             if pgbackrest_check.rc | default(1) == 0
-             else 'pgBackRest check FAILED. Backups/PITR are NOT working. Output: '
-                  + (pgbackrest_check.stderr | default('n/a')) }}
+      retries: 2
+      delay: 5
+      until: pgbackrest_check.rc == 0
       when: inventory_hostname == patroni_leader | default('')
 
     - name: Confirm WAL archiving is actually moving
@@ -121,12 +115,14 @@
           # Every node has the timer enabled; only one acts on it.
           set -euo pipefail
           TYPE="${1:-incr}"
+          {% if is_cluster %}
           ROLE=$(curl -s -o /dev/null -w '%{http_code}' \
-                 "http://127.0.0.1:{{ patroni_api_port }}/primary" || echo 000)
+                 "{{ 'https' if patroni_restapi_tls_enabled else 'http' }}://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/primary" || echo 000)
           if [ "$ROLE" != "200" ]; then
             echo "Not the leader (health check returned $ROLE); skipping backup."
             exit 0
           fi
+          {% endif %}
           exec sudo -u postgres pgbackrest --stanza={{ pgbackrest_stanza }} \
                --type="$TYPE" --log-level-console=info backup
       when: pgbackrest_schedule_enabled | bool

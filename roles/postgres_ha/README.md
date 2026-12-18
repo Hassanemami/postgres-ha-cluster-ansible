@@ -1,22 +1,20 @@
 # postgres_ha
 
-Ansible role that builds a highly available PostgreSQL cluster out of:
-
-- **etcd** - distributed consensus store used as Patroni's DCS (Distributed
-  Configuration Store)
-- **Patroni** - manages PostgreSQL, handles leader election and failover
-- **PostgreSQL** - the database itself
-- **PgBouncer** - connection pooler in front of PostgreSQL on every node
-- **HAProxy** - routes traffic to the current primary / replicas based on
-  Patroni's REST health-check endpoints
+Use this role through the [root playbook](../../site.yml). Follow the
+[quick start](../../README.md#quick-start) to configure the inventory,
+install collections, and set up the vault.
 
 ## Requirements
 
-- Debian/Ubuntu (apt) or RHEL/Rocky/AlmaLinux (dnf) target hosts
-- An odd number of nodes (3, 5, ...) so etcd keeps quorum
-- Ansible collections in `requirements.yml` at the repo root:
-  `ansible-galaxy collection install -r requirements.yml`
-- Passwordless sudo (or `ansible_become_password`) on all target hosts
+- Debian/Ubuntu or RHEL/Rocky/AlmaLinux hosts with Python, SSH and sudo.
+- One host for `deployment_mode: single_node`. The role configures
+  PostgreSQL, PgBouncer and the enabled backup and monitoring services.
+- Three or more hosts in an odd-sized inventory for `deployment_mode: cluster`.
+  Every host runs etcd, Patroni and PostgreSQL. Choose `connection_mode: haproxy`
+  for HAProxy with PgBouncer or `connection_mode: pgcat` for PgCat.
+- Install all collections from [requirements.yml](../../requirements.yml),
+  including `community.crypto` for pgBackRest SSH keys. On Debian-family
+  systems the role installs `python3-debian` for PGDG repository setup.
 
 ## Role variables
 
@@ -29,6 +27,8 @@ ones:
 | `etcd_version` | `v3.6.14` | etcd release to install. Pinned on purpose - set `latest` to always fetch the newest GitHub release instead |
 | `auto_update_packages` | `false` | when true, every run upgrades PostgreSQL (within its pinned major), Patroni, PgBouncer and HAProxy to the newest package available. Off by default so re-running the playbook to change one setting doesn't also upgrade a live cluster |
 | `pgbackrest_cluster_aware` | `true` | stanza lists every node (needed for backup-standby / remote restore) and the role distributes `postgres` SSH keys to make that work |
+| `pgcat_version` | `v1.2.0` | Release tag for source builds. A supplied binary must match the target architecture. |
+| `pgcat_pool_size` | `20` | Connections per configured PgCat user in each pool. Budget for all instances. |
 | `pgcat_binary_src` | `""` | path on the control node to a prebuilt PgCat binary; set this instead of building Rust on the database nodes |
 | `pg_hba_extra_networks` | `[]` | extra CIDRs allowed to reach PostgreSQL |
 | `pg_memory_budget_percent` | `70` | % of RAM Patroni is allowed to plan around |
@@ -41,8 +41,8 @@ ones:
   that file instead of re-detecting, so a future PGDG release never gets
   pulled onto an already-running cluster by surprise - bumping a running
   cluster to a new major version is a manual operation (`pg_dumpall` /
-  `pg_upgrade` or logical replication). To move deliberately, delete the
-  marker file or set `pg_version` explicitly as part of a planned upgrade.
+  `pg_upgrade` or logical replication). The marker takes precedence over `pg_version`. Coordinate any marker
+  changes with the actual data migration and recovery plan.
 - **PostgreSQL minor/patch, Patroni, PgBouncer, HAProxy**: installed with
   `state: present` by default, i.e. installed once and left alone. Set
   `auto_update_packages: true` to install with `state: latest` on every run
@@ -54,11 +54,34 @@ ones:
   upgrade off production first. `etcd_version: latest` restores automatic
   tracking if you want it.
 
-Secrets (`vault_postgres_superuser_password`, `vault_postgres_replicator_password`,
-`vault_pgbouncer_password`) must be supplied via an Ansible Vault file - see
-the repo-level `group_vars/all/vault.yml.example`. The role intentionally
-ships with `"CHANGE_ME"` defaults so a run without a vault fails loudly
-instead of deploying a cluster with a known password.
+## Secrets
+
+Copy the [vault template](../../group_vars/all/vault.yml.example) for a
+new installation. Generate independent secrets, for example with
+`openssl rand -hex 24`. Encrypt the populated file with Ansible Vault.
+
+| Enabled feature | Required vault entries |
+|---|---|
+| All deployments | `vault_postgres_superuser_password` |
+| Cluster | `vault_postgres_replicator_password`, `vault_postgres_rewind_password` |
+| Patroni REST authentication or HAProxy stats | `vault_patroni_restapi_password` |
+| Standalone or HAProxy | `vault_pgbouncer_password` |
+| Monitoring with postgres_exporter enabled | `vault_exporter_password` for the `postgres_exporter` database role |
+| Keepalived | `vault_keepalived_auth_pass` of up to eight characters, e.g. generated with `openssl rand -hex 4` |
+| PgCat | `vault_pgcat_admin_password` and an application credential for each pool user |
+| Provisioned users | The vault variable named by each `postgres_users[].password_var` |
+
+## Behaviour on deployment and reruns
+
+- The role waits for a running Patroni leader before provisioning databases.
+  Once Patroni owns a data directory, Debian configuration templates skip
+  its managed files. Use the role variables for changes to dynamic settings.
+- Each pgBackRest configuration assigns `pg1` to the local host so that a
+  promoted standby can archive WAL. Stanza creation runs serially to avoid
+  competing locks. A failed archive check stops the play.
+- PgCat refreshes its routing table on a timer and on role changes. The
+  unprivileged callback signals a systemd path unit. The privileged helper
+  renders the configuration without sharing the credential file with Patroni.
 
 ## Known limitations / things to review before production
 
@@ -79,7 +102,7 @@ instead of deploying a cluster with a known password.
   `pgbackrest_repo_path` at off-host storage) for real durability, and
   restore-test it.
 - **PgCat's client-facing auth is MD5, not SCRAM**, and everything inside an
-  explicit `BEGIN`/`COMMIT` goes to the primary. See `docs/PGCAT.md` before
+  explicit `BEGIN`/`COMMIT` goes to the primary. See [the PgCat guide](../../docs/PGCAT.md) before
   choosing `connection_mode: pgcat`.
 - **Failover has not been validated by an automated test.** CI lints the
   role and renders/validates every template; it does not stand up a cluster

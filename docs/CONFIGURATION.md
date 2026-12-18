@@ -68,7 +68,7 @@ one endpoint, no dual-port app logic required. Full explanation in
 |---|---|---|
 | Enabled | `pgcat_enabled` (`true`) | Needs at least one entry in `postgres_databases` to build a pool from - skipped otherwise. |
 | App-facing port | `pgcat_port` (6433) | PgCat listens on this port on every node and is itself the endpoint - HAProxy is not installed in this mode. Point clients at the keepalived VIP (or any node). |
-| Version | `pgcat_version` (`v1.3.0`) | No stable distro package exists for PgCat. Supply a prebuilt binary with `pgcat_binary_src`, or set `pgcat_build_from_source: true` to build on the nodes (Rust toolchain via `curl \| sh` as root, 1-2GB of scratch space). |
+| Version | `pgcat_version` (`v1.2.0`) | No stable distro package exists for PgCat. Supply a prebuilt binary with `pgcat_binary_src`, or set `pgcat_build_from_source: true` to build on the nodes (Rust toolchain via `curl \| sh` as root, 1-2GB of scratch space). |
 | Query parser | `pgcat_query_parser_enabled`, `pgcat_query_parser_read_write_splitting` (both `true`) | Parses each query; `SELECT` goes to a replica, everything else (including the whole rest of an explicit transaction) goes to the primary. |
 | Primary reads | `pgcat_primary_reads_enabled` (`false`) | When false, the primary only receives writes as long as at least one replica is healthy. |
 | Topology refresh | `pgcat_sync_interval_seconds` (5) | Periodic safety-net poll of Patroni's REST API; a Patroni `on_role_change` callback also triggers an immediate refresh on failover. |
@@ -144,7 +144,7 @@ node and cause an unnecessary connection blip.
 - `postgres_exporter` (installed from GitHub releases, version pinned via
   `postgres_exporter_version`) covers PostgreSQL internals: replication
   lag, table/index bloat estimates, connection counts,
-  `pg_stat_statements`. It connects using a dedicated `pg_exporter` role
+  `pg_stat_statements`. It connects using a dedicated `postgres_exporter` role
   granted the built-in `pg_monitor` role - read-only access to stats views,
   not superuser.
 

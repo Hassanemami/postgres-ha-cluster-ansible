@@ -6,22 +6,27 @@
 - name: Set up monitoring
   when: monitoring_enabled | bool
   block:
-    - name: Create the monitoring role in PostgreSQL on the leader
-      # pg_monitor is a built-in role granting read access to the stats
-      # views without handing out superuser.
-      ansible.builtin.command: >
-        {{ pg_bin_dir }}/psql -tAc
-        "DO $$BEGIN
-           IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname='pg_exporter') THEN
-             CREATE USER pg_exporter WITH PASSWORD '{{ vault_postgres_superuser_password }}';
-           END IF;
-           GRANT pg_monitor TO pg_exporter;
-         END$$;"
+    - name: Manage the exporter login on the primary
       become: true
       become_user: postgres
-      when: inventory_hostname == patroni_leader | default('')
-      changed_when: true
-      no_log: true
+      when:
+        - postgres_exporter_enabled | bool
+        - not is_cluster or inventory_hostname == patroni_leader | default('')
+      block:
+        - name: Create or update the exporter password
+          community.postgresql.postgresql_user:
+            name: postgres_exporter
+            password: "{{ vault_exporter_password }}"
+            port: "{{ postgresql_port }}"
+            role_attr_flags: LOGIN,NOSUPERUSER
+          no_log: true
+
+        - name: Grant read access to monitoring statistics
+          community.postgresql.postgresql_membership:
+            groups: [pg_monitor]
+            target_roles: [postgres_exporter]
+            port: "{{ postgresql_port }}"
+            state: present
 
     - name: Install postgres_exporter
       when: postgres_exporter_enabled | bool
@@ -52,6 +57,7 @@
             mode: "0755"
             remote_src: true
           when: postgres_exporter_version not in (exporter_installed.stderr | default('')) + (exporter_installed.stdout | default(''))
+          notify: Restart postgres_exporter
 
         - name: Deploy the postgres_exporter environment file
           ansible.builtin.copy:
@@ -60,7 +66,7 @@
             group: root
             mode: "0600"
             content: |
-              DATA_SOURCE_NAME=postgresql://pg_exporter:{{ vault_postgres_superuser_password }}@127.0.0.1:{{ postgresql_port }}/postgres?sslmode=disable
+              DATA_SOURCE_NAME=postgresql://postgres_exporter:{{ vault_exporter_password | urlencode | replace('/', '%2F') }}@127.0.0.1:{{ postgresql_port }}/postgres?sslmode=disable
           no_log: true
           notify: Restart postgres_exporter
 
@@ -98,10 +104,33 @@
             enabled: true
             daemon_reload: true
 
-    - name: Report monitoring endpoints
+        - name: Apply pending exporter changes before checking metrics
+          ansible.builtin.meta: flush_handlers
+
+        - name: Check database connectivity and collector results
+          ansible.builtin.uri:
+            url: "http://127.0.0.1:{{ postgres_exporter_port }}/metrics"
+            return_content: true
+            use_proxy: false
+          register: exporter_probe
+          until:
+            - exporter_probe.status | default(-1) == 200
+            - "'pg_up 1' in exporter_probe.content.splitlines()"
+            - "'pg_exporter_last_scrape_error 1' not in exporter_probe.content.splitlines()"
+            - exporter_probe.content is not search('(?m)^pg_scrape_collector_success[{].*[}] 0$')
+          retries: 5
+          delay: 3
+          no_log: true
+
+    - name: Report enabled monitoring endpoints
       ansible.builtin.debug:
-        msg:
-          - "Patroni metrics:  http://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/metrics"
-          - "etcd metrics:     http://{{ ansible_default_ipv4.address }}:{{ etcd_metrics_port }}/metrics"
-          - "Postgres metrics: http://{{ ansible_default_ipv4.address }}:{{ postgres_exporter_port }}/metrics"
-          - "HAProxy stats:    http://{{ ansible_default_ipv4.address }}:{{ haproxy_stats_port }}/"
+        msg: >-
+          {{ (['Patroni metrics: ' ~ api_url ~ '/metrics',
+               'etcd metrics: http://' ~ node ~ ':' ~ etcd_metrics_port ~ '/metrics'] if is_cluster else [])
+             + (['Postgres metrics: http://' ~ node ~ ':' ~ postgres_exporter_port ~ '/metrics']
+                if postgres_exporter_enabled | bool else [])
+             + (['HAProxy stats: http://' ~ node ~ ':' ~ haproxy_stats_port ~ '/'] if use_haproxy else [])
+             + (['PgCat metrics: http://' ~ node ~ ':' ~ pgcat_prometheus_port ~ '/metrics'] if use_pgcat else []) }}
+      vars:
+        node: "{{ ansible_default_ipv4.address }}"
+        api_url: "{{ 'https' if patroni_restapi_tls_enabled else 'http' }}://{{ node }}:{{ patroni_api_port }}"

@@ -67,6 +67,7 @@
   loop:
     - postgres_exporter
     - keepalived
+    - pgcat-sync-topology.path
     - pgcat-sync-topology.timer
     - pgcat-sync-topology.service
     - pgcat
@@ -195,6 +196,7 @@
     - /etc/systemd/system/etcd-defrag.timer
     - /etc/systemd/system/pgcat.service
     - /etc/systemd/system/pgcat-sync-topology.service
+    - /etc/systemd/system/pgcat-sync-topology.path
     - /etc/systemd/system/pgcat-sync-topology.timer
     - /etc/systemd/system/postgres_exporter.service
     - /etc/systemd/system/pgbackrest-full.service
@@ -210,6 +212,8 @@
     - /usr/local/bin/etcdutl
     - /usr/local/bin/etcd-defrag.sh
     - /usr/local/bin/pgcat
+    - /usr/local/bin/pgcat-render.py
+    - /run/postgresql/pgcat-refresh
     - /usr/local/bin/pgcat-sync-topology.py
     - /usr/local/bin/pgbackrest-backup.sh
     - /usr/local/bin/postgres_exporter

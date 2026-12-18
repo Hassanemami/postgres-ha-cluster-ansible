@@ -26,14 +26,15 @@ __prereq_packages:
   - curl
   - tar
   - acl
+  - python3-debian
 
 __postgres_packages:
+  - python3-psycopg2
   - "postgresql-{{ pg_version }}"
   - "postgresql-contrib-{{ pg_version }}"
 
 __patroni_packages:
   - patroni
-  - python3-psycopg2
   # patroni's own apt dependency is "python3-etcd | python3-consul |
   # python3-kazoo | python3-kubernetes" - an OR. Without explicitly
   # requesting python3-etcd here, apt is free to satisfy it with consul or

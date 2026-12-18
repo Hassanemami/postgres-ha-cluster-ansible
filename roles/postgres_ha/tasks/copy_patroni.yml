@@ -6,7 +6,7 @@
     owner: postgres
     group: postgres
     mode: "0640"
-  notify: Restart patroni
+  notify: Reload patroni
 
 - name: Ensure PostgreSQL data directory exists
   ansible.builtin.file:
@@ -21,12 +21,14 @@
     name: patroni
     state: started
     enabled: true
+    daemon_reload: true
+  register: patroni_service_start
 
 - name: Wait for Patroni's REST API to respond before continuing
   ansible.builtin.uri:
     url: "http://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/health"
     status_code: [200, 503]
   register: patroni_health
-  until: patroni_health.status is defined
+  until: patroni_health.status | default(-1) in [200, 503]
   retries: 30
   delay: 5

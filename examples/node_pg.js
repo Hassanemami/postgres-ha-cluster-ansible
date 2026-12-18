@@ -9,7 +9,7 @@ const common = {
   database: process.env.DB_NAME || "app",
   user: process.env.DB_USER || "app_user",
   password: process.env.DB_PASSWORD || "",
-  ssl: { rejectUnauthorized: true },
+  ssl: process.env.PGSSLMODE === "disable" ? false : { rejectUnauthorized: true },
   max: 20,
 };
 

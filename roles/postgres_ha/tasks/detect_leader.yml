@@ -7,6 +7,17 @@
 # ("Member"/"Role" vs "name"/"role"), which makes parsing brittle.
 # GET /primary returns 200 only on the leader and 503 everywhere else.
 
+- name: Wait for Patroni to elect a running leader
+  ansible.builtin.uri:
+    url: "http://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/cluster"
+  register: patroni_topology
+  until: >-
+    (patroni_topology.json.members | default([])
+    | selectattr('role', 'equalto', 'leader')
+    | selectattr('state', 'equalto', 'running') | list | length) == 1
+  retries: 30
+  delay: 5
+
 - name: Ask this node whether it is the primary
   ansible.builtin.uri:
     url: "http://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/primary"
@@ -28,14 +39,8 @@
     - hostvars[item].patroni_primary_check is defined
     - hostvars[item].patroni_primary_check.status | default(0) == 200
 
-- name: Default the leader fact to empty when no leader answered
-  ansible.builtin.set_fact:
-    patroni_leader: ""
-  when: patroni_leader is not defined
-
-- name: Show the detected leader
-  ansible.builtin.debug:
-    msg: >-
-      {{ 'Leader is ' ~ patroni_leader ~ ' (this node: ' ~ inventory_hostname ~ ')'
-         if patroni_leader | length > 0
-         else 'No leader detected yet - leader-only tasks are skipped this run.' }}
+- name: Require a primary before provisioning databases and backups
+  ansible.builtin.assert:
+    that: patroni_leader | default('') | length > 0
+    fail_msg: No Patroni primary answered successfully.
+    success_msg: "Leader is {{ patroni_leader | default('unknown') }}"

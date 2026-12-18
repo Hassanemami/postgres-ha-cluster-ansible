@@ -19,7 +19,7 @@ import subprocess
 import sys
 import urllib.request
 
-PATRONI_URL = "http://127.0.0.1:{{ patroni_api_port }}/cluster"
+PATRONI_URL = "{{ 'https' if patroni_restapi_tls_enabled else 'http' }}://{{ ansible_default_ipv4.address }}:{{ patroni_api_port }}/cluster"
 TOML_PATH = "/etc/pgcat/pgcat.toml"
 POSTGRES_PORT = {{ postgresql_port }}
 
@@ -109,6 +109,7 @@ def render_toml(roles):
     for pool in POOLS:
         users_toml = "\n".join(
             f'[pools.{pool["name"]}.users.{i}]\n'
+            "pool_size = {{ pgcat_pool_size | int }}\n"
             f'username = {json.dumps(u["username"])}\n'
             f'password = {json.dumps(u["password"])}\n'
             for i, u in enumerate(pool["users"])

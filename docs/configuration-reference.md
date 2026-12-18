@@ -122,7 +122,7 @@ node and cause an unnecessary connection blip.
 - `postgres_exporter` (installed from GitHub releases, version pinned via
   `postgres_exporter_version`) covers PostgreSQL internals: replication
   lag, table/index bloat estimates, connection counts,
-  `pg_stat_statements`. It connects using a dedicated `pg_exporter` role
+  `pg_stat_statements`. It connects using a dedicated `postgres_exporter` role
   granted the built-in `pg_monitor` role - read-only access to stats views,
   not superuser.
 

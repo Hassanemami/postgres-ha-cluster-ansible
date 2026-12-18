@@ -171,3 +171,27 @@
       register: placeholder_grep
       changed_when: false
       failed_when: placeholder_grep.rc == 0
+
+    - name: Require local WAL archiving and a pool size for each PgCat user
+      ansible.builtin.command:
+        argv:
+          - python3
+          - -c
+          - |
+            import configparser
+            import pathlib
+            import runpy
+            import sys
+            root = pathlib.Path(sys.argv[1])
+            conf = configparser.ConfigParser(interpolation=None)
+            conf.read(root / "pgbackrest.conf")
+            assert any("pg1-path" in conf[s] for s in conf)
+            assert all("pg1-host" not in conf[s] for s in conf)
+            sync = runpy.run_path(str(root / "pgcat_sync_topology.py"))
+            pools = sync["POOLS"]
+            users = sum(len(pool["users"]) for pool in pools)
+            assert users > 0
+            rendered = sync["render_toml"]({"db1": "primary", "db2": "replica"})
+            assert rendered.count("pool_size = ") == users
+          - "{{ render_dir }}"
+      changed_when: false

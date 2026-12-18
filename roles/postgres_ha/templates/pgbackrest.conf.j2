@@ -60,7 +60,8 @@ process-max={{ pgbackrest_process_max }}
    postgres users - tasks/pgbackrest_ssh.yml sets that up. Set
    pgbackrest_cluster_aware: false for a local-only stanza that needs no
    SSH at all. #}
-{% for host in groups['all'] %}
+{# archive-push requires pg1 to be local after a switchover. #}
+{% for host in [inventory_hostname] + (groups['all'] | reject('equalto', inventory_hostname) | list) %}
 pg{{ loop.index }}-path={{ pg_data_dir }}
 {# Compare inventory names, not addresses: ansible_host may be a hostname,
    or the node may have several interfaces, and getting this wrong makes

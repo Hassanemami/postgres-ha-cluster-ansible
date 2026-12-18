@@ -9,11 +9,13 @@
     state: restarted
 
 - name: Restart patroni
+  when: not (patroni_service_start.changed | default(false))
   ansible.builtin.systemd:
     name: patroni
     state: restarted
 
 - name: Reload patroni
+  when: not (patroni_service_start.changed | default(false))
   # Prefer a reload over a restart: restarting Patroni on the leader can
   # trigger an unnecessary failover.
   ansible.builtin.systemd:
@@ -46,7 +48,6 @@
   ansible.builtin.systemd:
     name: postgres_exporter
     state: restarted
-  failed_when: false
 
 - name: Restart pgcat
   ansible.builtin.systemd:

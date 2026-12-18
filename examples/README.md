@@ -1,11 +1,64 @@
-# Example application connections
+# Application connection examples
 
-Runnable snippets showing the dual-pool pattern described in the main
-README's "Connecting your application" section: one pool for writes (hits
-the primary), one pool for reads (load-balanced across replicas).
+Choose the example that matches the [deployment mode](../README.md#connecting-your-application).
+The Python and Node.js files export functions. Import them from an application
+or a test shell after creating the database, user and table.
 
-Replace the placeholders (`DB_HOST`, ports, credentials) with your actual
-values - these ports match the cluster's defaults
-(`group_vars/all/vars.yml`): 5000 = write, 5001 = read.
+| Example | Driver | Routing |
+|---|---|---|
+| [python_sqlalchemy.py](python_sqlalchemy.py) | SQLAlchemy and psycopg2 | HAProxy writes on `5000`, reads on `5001` |
+| [node_pg.js](node_pg.js) | Node.js `pg` | Two HAProxy pools with the same ports |
+| [pgcat_single_pool.py](pgcat_single_pool.py) | SQLAlchemy and psycopg2 | One PgCat pool on `6433` |
+| [libpq_target_session_attrs.md](libpq_target_session_attrs.md) | libpq | Direct connections to PostgreSQL on `5432` |
 
-- `pgcat_single_pool.py` - Option A (PgCat): one pool, automatic routing.
+## Prepare a test database
+
+Set `DB_HOST` to the VIP or a node address. Set `DB_NAME`, `DB_USER` and
+`DB_PASSWORD` through your environment or secret manager. The sample names
+are `app` and `app_user`. For PgCat, declare the database and user in
+`postgres_databases` and `postgres_users` before deployment.
+
+In a disposable database, run this as the application role on the primary.
+
+```sql
+CREATE TABLE orders (id integer PRIMARY KEY, amount numeric(12, 2) NOT NULL);
+```
+
+## Choose the transport
+
+The Python examples default to `PGSSLMODE=require`. The Node.js example
+checks the server certificate unless you explicitly select `disable`.
+The supplied PgBouncer and PgCat listeners do not terminate TLS. HAProxy
+forwards TCP to PgBouncer. Configure TLS on your client endpoint before
+using an untrusted network. For an isolated lab with the supplied listeners,
+set `PGSSLMODE=disable` in the test shell only. This sends traffic in plaintext.
+
+## Run a smoke test
+
+From this directory, install the driver for the example you want. Use a
+fresh order ID each time.
+
+```bash
+python3 -m pip install sqlalchemy psycopg2-binary
+python3 - <<'PY'
+import python_sqlalchemy as db
+# For PgCat, replace the import with: import pgcat_single_pool as db
+db.create_order(101, 12.50)
+print(db.get_order_after_write(101))
+print(db.list_recent_orders())
+PY
+```
+
+For Node.js, install `pg` with `npm install pg` and import `./node_pg.js`.
+Call `createOrder`, `getOrderAfterWrite` and `listRecentOrders` in that order.
+
+## Check routing
+
+Run `SELECT pg_is_in_recovery();` through each endpoint. HAProxy port
+`5000` should return false. Ports `5001`, `5002` and `5003` should return
+true when an eligible standby exists. Port `5003` can have no backend
+when all standbys are quorum members.
+
+PgCat can send standalone reads to replicas. The Python example uses
+autocommit for the list query and an explicit transaction for the
+read immediately after a write. Replication lag can affect the list.

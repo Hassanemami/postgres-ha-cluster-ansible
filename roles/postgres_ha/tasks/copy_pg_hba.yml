@@ -10,8 +10,13 @@
 #    `bootstrap.dcs.pg_hba` sections of config.yml.j2 instead - the same
 #    content ends up on disk either way.
 
+- name: Check whether Patroni already owns this instance
+  ansible.builtin.stat:
+    path: "{{ pg_data_dir }}/PG_VERSION"
+  register: patroni_data_marker
+
 - name: Deploy PostgreSQL config files (Debian family)
-  when: __pg_uses_etc_config | bool
+  when: __pg_uses_etc_config | bool and not patroni_data_marker.stat.exists
   block:
     - name: Ensure PostgreSQL config directory exists
       ansible.builtin.file:

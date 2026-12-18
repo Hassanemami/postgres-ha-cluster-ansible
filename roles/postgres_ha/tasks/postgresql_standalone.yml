@@ -20,10 +20,12 @@
         components: main
         signed_by: "{{ pgdg_apt_key_url }}"
         state: present
+      register: pgdg_repo
 
     - name: Update apt cache after adding the PGDG repository
       ansible.builtin.apt:
         update_cache: true
+        cache_valid_time: "{{ 0 if pgdg_repo.changed else 3600 }}"
 
 - name: Add the PGDG yum repository (RedHat family)
   when: ansible_os_family == 'RedHat'

@@ -44,7 +44,7 @@ Build it once somewhere with working network access:
 
 ```bash
 git clone https://github.com/postgresml/pgcat && cd pgcat
-git checkout v1.3.0
+git checkout v1.2.0
 cargo build --release
 ```
 

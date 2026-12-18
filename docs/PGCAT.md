@@ -151,7 +151,7 @@ Build it once somewhere else:
 
 ```bash
 git clone https://github.com/postgresml/pgcat && cd pgcat
-git checkout v1.3.0    # matches pgcat_version
+git checkout v1.2.0    # matches pgcat_version
 cargo build --release
 ```
 

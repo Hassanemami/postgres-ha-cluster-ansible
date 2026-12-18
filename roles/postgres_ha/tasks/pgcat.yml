@@ -15,13 +15,6 @@
   when:
     - postgres_databases | length > 0
   block:
-    - name: Warn and skip if no application databases are declared
-      ansible.builtin.debug:
-        msg: >-
-          Skipping - PgCat needs at least one entry in postgres_databases to
-          build a pool from. See group_vars/all/vars.yml.
-      when: postgres_databases | length == 0
-      run_once: true
 
     - name: Determine whether every node shares the same OS family and architecture
       ansible.builtin.set_fact:
@@ -162,10 +155,24 @@
       # current primary and replicas are, every run.
       ansible.builtin.template:
         src: pgcat_sync_topology.py.j2
-        dest: /usr/local/bin/pgcat-sync-topology.py
+        dest: /usr/local/bin/pgcat-render.py
         owner: root
         group: root
         mode: "0750"
+
+    - name: Let Patroni request a refresh without reading PgCat credentials
+      ansible.builtin.copy:
+        dest: /usr/local/bin/pgcat-sync-topology.py
+        owner: root
+        group: root
+        mode: "0755"
+        content: |
+          #!/usr/bin/python3
+          import os
+          from pathlib import Path
+          if os.geteuid() == 0:
+              os.execl("/usr/bin/python3", "python3", "/usr/local/bin/pgcat-render.py")
+          Path("/run/postgresql/pgcat-refresh").touch()
 
     - name: Deploy the topology-sync oneshot service
       ansible.builtin.copy:
@@ -179,6 +186,24 @@
           Type=oneshot
           ExecStart=/usr/bin/python3 /usr/local/bin/pgcat-sync-topology.py
       notify: Reload systemd
+
+    - name: Watch for Patroni role changes
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/pgcat-sync-topology.path
+        mode: "0644"
+        content: |
+          [Path]
+          PathChanged=/run/postgresql/pgcat-refresh
+
+          [Install]
+          WantedBy=multi-user.target
+
+    - name: Enable the role change watcher
+      ansible.builtin.systemd:
+        name: pgcat-sync-topology.path
+        enabled: true
+        state: started
+        daemon_reload: true
 
     - name: Deploy the topology-sync timer
       ansible.builtin.copy:
